@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
 )
 
@@ -49,11 +50,13 @@ func TestServe(t *testing.T) {
 	defer cancel()
 	cfg := Config{
 		Version: "test",
-		Folders: []string{"/work"},
-		Dial: func(ctx context.Context, folder string) (*nerdrapi.Client, error) {
-			cmd := exec.CommandContext(ctx, os.Args[0])
-			cmd.Env = append(os.Environ(), "FAKE_NERDR_API=1")
-			return nerdrapi.Start(cmd)
+		Config: follow.Config{
+			Folders: []string{"/work"},
+			Dial: func(ctx context.Context, folder string) (*nerdrapi.Client, error) {
+				cmd := exec.CommandContext(ctx, os.Args[0])
+				cmd.Env = append(os.Environ(), "FAKE_NERDR_API=1")
+				return nerdrapi.Start(cmd)
+			},
 		},
 	}
 	inR, inW := io.Pipe()
