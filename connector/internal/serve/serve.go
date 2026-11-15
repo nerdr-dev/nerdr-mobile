@@ -8,11 +8,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 )
 
 // Protocol is the version of the app's protocol; 0 while it is a draft.
@@ -26,6 +28,9 @@ type Config struct {
 	Version string
 	// Config says which folders, and how their nerdr is reached.
 	follow.Config
+	// Push are the devices that are notified; nil if there are none to
+	// be had.
+	Push *push.Devices
 }
 
 type server struct {
@@ -108,6 +113,11 @@ func (s *server) handle(line []byte) reply {
 		r.Result = s.fo.List()
 	case "subscribe":
 		r.Error = "the connector sends every folder's events without being asked"
+	case "push_devices", "push_register", "push_set", "push_unregister":
+		res, err := s.push(op, req)
+		if r.Result = res; err != nil {
+			r.Result, r.Error = nil, err.Error()
+		}
 	default:
 		c, err := s.fo.Client(folder)
 		if err == nil {
@@ -118,4 +128,37 @@ func (s *server) handle(line []byte) reply {
 		}
 	}
 	return r
+}
+
+// push answers the requests about the devices that are notified.
+func (s *server) push(op string, req map[string]json.RawMessage) (any, error) {
+	if s.cfg.Push == nil {
+		return nil, errors.New("this connector keeps no devices to notify")
+	}
+	var d push.Device
+	_ = json.Unmarshal(req["device"], &d.ID)
+	switch op {
+	case "push_register":
+		_ = json.Unmarshal(req["platform"], &d.Platform)
+		_ = json.Unmarshal(req["token"], &d.Token)
+		_ = json.Unmarshal(req["name"], &d.Name)
+		d, err := s.cfg.Push.Register(d)
+		return map[string]string{"device": d.ID}, err
+	case "push_set":
+		var on bool
+		if json.Unmarshal(req["on"], &on) != nil {
+			return nil, errors.New("on is true or false")
+		}
+		return struct{}{}, s.cfg.Push.Set(d.ID, on)
+	case "push_unregister":
+		return struct{}{}, s.cfg.Push.Unregister(d.ID)
+	}
+	list, err := s.cfg.Push.List()
+	for i := range list {
+		list[i].Token = ""
+	}
+	if list == nil {
+		list = []push.Device{}
+	}
+	return list, err
 }

@@ -2,7 +2,7 @@
 // machine nerdr runs on, and brings the app what nerdr's API gives.
 //
 //	nerdr-mobile serve [--nerdr PATH] [FOLDER...]
-//	nerdr-mobile watch [--nerdr PATH] [--delay 5s] [FOLDER...]
+//	nerdr-mobile watch [--nerdr PATH] [--relay URL] [--delay 5s] [FOLDER...]
 //
 // serve speaks the app's protocol (docs/protocol.md) on standard input and
 // output, so the app reaches it with `ssh HOST nerdr-mobile serve`.
@@ -26,6 +26,7 @@ import (
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/serve"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/watch"
 )
@@ -33,7 +34,7 @@ import (
 var version = "dev"
 
 const usage = `usage: nerdr-mobile serve [--nerdr PATH] [FOLDER...]
-       nerdr-mobile watch [--nerdr PATH] [--delay 5s] [FOLDER...]`
+       nerdr-mobile watch [--nerdr PATH] [--relay URL] [--delay 5s] [FOLDER...]`
 
 func main() {
 	if len(os.Args) < 2 || (os.Args[1] != "serve" && os.Args[1] != "watch") {
@@ -42,8 +43,9 @@ func main() {
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	nerdr := fs.String("nerdr", "nerdr", "the nerdr program, when it is not on the PATH")
-	delay := new(time.Duration)
+	delay, relay := new(time.Duration), new(string)
 	if os.Args[1] == "watch" {
+		relay = fs.String("relay", "", "the relay that sends the notifications on, as in http://127.0.0.1:8787; without it they are printed")
 		delay = fs.Duration("delay", 5*time.Second, "how long an agent must have needed you before it is said")
 	}
 	_ = fs.Parse(os.Args[2:])
@@ -68,21 +70,28 @@ func main() {
 			return nerdrapi.Start(exec.CommandContext(ctx, *nerdr, "api", folder))
 		},
 	}
-	var err error
-	if os.Args[1] == "serve" {
-		err = serve.Run(ctx, serve.Config{Version: version, Config: cfg}, os.Stdin, os.Stdout)
-	} else {
-		// Until the relay is there to send them to phones, the messages
-		// are printed.
+	logf := func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "nerdr-mobile: "+format+"\n", args...)
+	}
+	dir, err := push.DefaultDir()
+	devices := push.Devices{Dir: dir}
+	switch {
+	case err != nil:
+	case os.Args[1] == "serve":
+		err = serve.Run(ctx, serve.Config{Version: version, Config: cfg, Push: &devices}, os.Stdin, os.Stdout)
+	default:
+		// Without a relay to send them to phones, the messages are
+		// printed.
 		out := json.NewEncoder(os.Stdout)
-		err = watch.Run(ctx, watch.Config{
-			Config: cfg,
-			Delay:  *delay,
-			Notify: func(_ context.Context, m watch.Message) { _ = out.Encode(m) },
-			Log: func(format string, args ...any) {
-				fmt.Fprintf(os.Stderr, "nerdr-mobile: "+format+"\n", args...)
-			},
-		})
+		notify := func(_ context.Context, m watch.Message) { _ = out.Encode(m) }
+		if *relay != "" {
+			var r *push.Relay
+			if r, err = push.NewRelay(*relay, devices, logf); err != nil {
+				break
+			}
+			notify = r.Send
+		}
+		err = watch.Run(ctx, watch.Config{Config: cfg, Delay: *delay, Notify: notify, Log: logf})
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nerdr-mobile:", err)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 )
 
 // TestMain runs the test binary as a stand-in for `nerdr api` when asked.
@@ -50,6 +51,7 @@ func TestServe(t *testing.T) {
 	defer cancel()
 	cfg := Config{
 		Version: "test",
+		Push:    &push.Devices{Dir: t.TempDir()},
 		Config: follow.Config{
 			Folders: []string{"/work"},
 			Dial: func(ctx context.Context, folder string) (*nerdrapi.Client, error) {
@@ -63,7 +65,7 @@ func TestServe(t *testing.T) {
 	outR, outW := io.Pipe()
 	go func() { _ = Run(ctx, cfg, inR, outW); outW.Close() }()
 
-	lines := make(chan map[string]any)
+	lines := make(chan map[string]any, 64)
 	go func() {
 		sc := bufio.NewScanner(outR)
 		for sc.Scan() {
@@ -125,6 +127,38 @@ func TestServe(t *testing.T) {
 	a = next("folders", func(m map[string]any) bool { return m["id"] == float64(4) })
 	if l, _ := a["result"].([]any); len(l) != 1 || l[0].(map[string]any)["running"] != true {
 		t.Errorf("folders = %v", a)
+	}
+
+	// The devices that are notified.
+	send(`{"id":5,"op":"push_register","platform":"ios","token":"tok-1","name":"phone"}`)
+	a = next("push_register", func(m map[string]any) bool { return m["id"] == float64(5) })
+	device, _ := a["result"].(map[string]any)["device"].(string)
+	if device == "" {
+		t.Fatalf("push_register = %v", a)
+	}
+	send(fmt.Sprintf(`{"id":6,"op":"push_register","device":%q,"platform":"ios","token":"tok-2"}`, device))
+	send(fmt.Sprintf(`{"id":7,"op":"push_set","device":%q,"on":false}`, device))
+	send(`{"id":8,"op":"push_devices"}`)
+	a = next("push_devices", func(m map[string]any) bool { return m["id"] == float64(8) })
+	l, _ := a["result"].([]any)
+	if len(l) != 1 {
+		t.Fatalf("push_devices = %v", a)
+	}
+	if d := l[0].(map[string]any); d["device"] != device || d["on"] != false || d["platform"] != "ios" || d["token"] != nil {
+		t.Errorf("the device = %v", d)
+	}
+	if list, _ := cfg.Push.List(); len(list) != 1 || list[0].Token != "tok-2" {
+		t.Errorf("the devices kept = %v", list)
+	}
+	send(`{"id":9,"op":"push_register","platform":"windows","token":"tok"}`)
+	if a := next("a bad platform", func(m map[string]any) bool { return m["id"] == float64(9) }); a["error"] == nil {
+		t.Errorf("a windows phone was registered: %v", a)
+	}
+	send(fmt.Sprintf(`{"id":10,"op":"push_unregister","device":%q}`, device))
+	send(`{"id":11,"op":"push_devices"}`)
+	a = next("push_devices", func(m map[string]any) bool { return m["id"] == float64(11) })
+	if l, ok := a["result"].([]any); !ok || len(l) != 0 {
+		t.Errorf("push_devices after unregister = %v", a)
 	}
 	inW.Close()
 }

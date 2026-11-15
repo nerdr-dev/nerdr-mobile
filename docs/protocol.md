@@ -40,6 +40,7 @@ own.
 | `op` | Does |
 |---|---|
 | `folders` | The folders, and whether nerdr is reached in each: `[{"folder":…,"running":true,"nerdr":"v0.9.0"}]`, or `"running":false` with `error` |
+| `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
 | anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab` |
 
 `subscribe` is refused: the connector subscribes to every folder itself.
@@ -57,10 +58,80 @@ To follow along: wait for a `folder` event with `running` true, ask that
 folder for `state`, and apply its events. Ask for `state` again after
 `lost`, and after a folder comes back.
 
+## Notifications
+
+A phone is notified when an agent asks something or is done, and when
+nerdr itself asks, also while the app is closed. The app cannot hold a
+connection open then, so the notification comes another way:
+
+```
+nerdr ──▶ nerdr-mobile watch ──▶ relay ──▶ Firebase ──▶ the phone
+```
+
+`nerdr-mobile watch` runs all the time on the connector's machine. The
+relay holds the keys to Google's and Apple's push services, which a
+connector on a user's machine must not.
+
+### Pairing
+
+There is no sign-in yet. A device is paired by registering it over the
+protocol: whoever reaches the connector, today through SSH, may have its
+notifications. The app needs no secret and never talks to the relay.
+
+The connector has an Ed25519 key of its own, made the first time, and
+signs what it sends the relay with it. The relay knows a connector by
+that key and sends its messages only to the devices the same connector
+registered.
+
+| `op` | Parameters | Does |
+|---|---|---|
+| `push_register` | `platform`, `token`, `name`, `device` | Registers the device's push token (Firebase's), with `platform` `android` or `ios` and a `name` to show. The answer is `{"device":"…"}`: keep it, and send it as `device` each time the app connects, so a new token replaces the old |
+| `push_set` | `device`, `on` | Turns a device's notifications off or on. A new device is on |
+| `push_unregister` | `device` | Forgets a device |
+| `push_devices` | | `[{"device":…,"name":…,"platform":…,"on":true}]` |
+
+These take no `folder`: a device is notified of every folder.
+
+### What a notification carries
+
+Which tab and agent, and whether it asks or is done. Never what the
+agent shows, or the text of nerdr's question: those can hold code and
+secrets, and a notification passes through Google and Apple. The app
+fetches the rest over the protocol when it is opened.
+
+Each message reaches the app as data, every value a string:
+
+| Field | Is |
+|---|---|
+| `type` | `notify`: something needs you. `retract`: it no longer does, so take the notification away. `badge`: only the count changed |
+| `key` | Names the notification. A `notify` with the same key replaces it; a `retract` removes it |
+| `kind` | Of a `notify`: `asks` (an agent asks on its screen), `done` (it finished) or `question` (nerdr asks, for a yes or no) |
+| `badge` | How much needs you in all: the waiting agents and nerdr's questions |
+| `folder` | The folder, not as its path but as the first 16 hex digits of the path's SHA-256 |
+| `tab_id`, `tab` | The tab and its name. A `question` has them only when it is about an agent |
+| `agent_id`, `agent_num`, `agent_kind` | The agent, as in "2:codex". A `question` has no `agent_id` |
+| `question_id`, `question_kind` | nerdr's question, as in its API |
+
+A `notify` is also shown by the phone without the app running. Its
+title is the tab's name, or "nerdr". Its text is one of the app's own
+strings, `notify_asks`, `notify_done` or `notify_question`, with the
+agent ("2:codex", or "" when there is none) as its argument: the app
+owns the words and their language. On Android it is in the channel
+`needs_you` and has `key` as its tag.
+
+The connector waits a few seconds before a `notify`, so an agent that
+asks and goes on at once is never mentioned; it says each thing once;
+and what already waited when it started is counted, not announced.
+
 ## Not yet in the protocol
 
-- Pairing a device, and what each device or user may do (roles).
+- Sign-in, and what each device or user may do (roles). Pairing is
+  whoever reaches the connector, until then.
 - End-to-end encryption between the app and the connector, for the relay.
-- Push: registering a device, and which events notify.
+- Choosing which folders, tabs or kinds notify a device.
+- Telling the app whether `watch` runs and reaches the relay.
+- Encrypting a notification for the device, so that it can say more.
 - What nerdr's API lacks: closing a tab, new panes, diffs, the task
-  queue, a styled screen.
+  queue, a styled screen. For notifications: whether you are at nerdr
+  yourself. Without it a phone is notified of what you are looking at,
+  if you do not answer within the connector's delay.
