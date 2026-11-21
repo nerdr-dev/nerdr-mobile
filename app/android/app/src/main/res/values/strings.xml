@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The texts of the notifications. The relay sends their names, with the
+     agent ("2:codex", or "" when there is none) as the argument, which a
+     question leaves out, and the
+     phone shows them also when the app does not run. -->
+<resources>
+    <string name="notify_asks">%1$s asks you something</string>
+    <string name="notify_done">%1$s is done</string>
+    <string name="notify_question">nerdr asks you, yes or no</string>
+</resources>

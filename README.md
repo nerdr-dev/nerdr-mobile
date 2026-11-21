@@ -4,15 +4,15 @@ A mobile app for [nerdr](https://github.com/nerdr-dev/nerdr): see which
 agents wait for you, read what they ask, answer, and start new work from
 your phone.
 
-Early work. The connector runs, and the relay as a push gateway; the app
-is not started.
+Early work. The connector runs, the relay as a push gateway, and the app
+on Android; none is tried against a real nerdr or Firebase yet.
 
 ## Parts
 
 | Folder | What | State |
 |---|---|---|
 | `connector/` | Runs on the machine nerdr runs on. Talks to nerdr through `nerdr api`, and to the app in [the app's protocol](docs/protocol.md). Go | Passes requests and events for one or more folders; watches for what needs you and tells the relay |
-| `app/` | The app, for Android and iOS. Flutter | Not started |
+| `app/` | The app, for Android and iOS. Flutter | The waiting list, tabs, an agent's screen, answering, new tabs; push without Firebase set up. Android only built; see [app/](app/README.md) |
 | `relay/` | A server for sign-in, push and passing lines between apps and connectors, so several people can work together. Go | The push gateway only; never tried against Firebase itself |
 | `docs/` | The protocol the parts share | Draft |
 
@@ -129,6 +129,7 @@ loginctl enable-linger    # so it runs while you are not logged in
 ```sh
 cd connector && go test ./...
 cd relay && go test ./...
+cd app && flutter test
 ```
 
 ## Licence

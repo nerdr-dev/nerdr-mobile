@@ -1,0 +1,6 @@
+/* The texts of the notifications. The relay sends their names as
+   loc-key, with the agent ("2:codex", or "" when there is none) as the
+   argument, which a question leaves out. */
+"notify_asks" = "%@ asks you something";
+"notify_done" = "%@ is done";
+"notify_question" = "nerdr asks you, yes or no";
