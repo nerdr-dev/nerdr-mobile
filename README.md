@@ -21,8 +21,11 @@ app ──SSH──▶ nerdr-mobile serve ──▶ nerdr api ──▶ nerdr
 app ◀── Firebase ◀── relay ◀── nerdr-mobile watch ◀── nerdr api ◀── nerdr
 ```
 
-The app reaches the connector over SSH, so the connector opens no port
-and SSH decides who gets in. nerdr itself is not changed: what the app
+The connector runs on the same machine as nerdr. The app reaches it over
+SSH, so the connector opens no port and SSH decides who gets in. To
+reach the machine from a phone anywhere without opening it to the
+internet, put both on a private network such as
+[Tailscale](https://tailscale.com/). nerdr itself is not changed: what the app
 needs and nerdr's API lacks is added to the API in nerdr's repository.
 
 ## Try the connector
@@ -33,17 +36,22 @@ nerdr's own (nerdr refuses its agents and terminals the API):
 ```sh
 cd connector
 go build -o nerdr-mobile ./cmd/nerdr-mobile
-echo '{"id":1,"op":"folders"}' | ./nerdr-mobile serve ~/develop
+echo '{"id":1,"op":"folders"}' | ./nerdr-mobile serve
 ```
+
+With no folder named, the connector serves every folder nerdr runs in,
+and finds new ones as nerdr is started in them. To serve only some, name
+them: `./nerdr-mobile serve ~/develop`.
 
 From another machine, as the app will:
 
 ```sh
-ssh box nerdr-mobile serve ~/develop
+ssh box nerdr-mobile serve
 ```
 
-SSH runs commands without your login shell's PATH; if `nerdr` is not
-found, say where it is with `--nerdr /path/to/nerdr`.
+SSH runs commands without your login shell's PATH. The connector looks
+for `nerdr` in `~/.local/bin` too; if it is somewhere else, say where
+with `--nerdr /path/to/nerdr`.
 
 ## Notifications
 
@@ -53,7 +61,7 @@ nerdr itself asks. Without a relay it prints each message as a line of
 JSON:
 
 ```sh
-./nerdr-mobile watch ~/develop
+./nerdr-mobile watch
 ```
 
 ```json
@@ -71,6 +79,8 @@ JSON:
   away.
 - What already waits when `watch` starts is counted in `badge`, not
   announced.
+- When nerdr in a folder has been away for a minute, because it was
+  quit, what needed you there is retracted.
 
 To reach a phone, the messages go to the [relay](relay/README.md), which
 sends them on through Firebase. For now the relay runs on the same
@@ -79,7 +89,7 @@ machine:
 ```sh
 cd relay && go build -o nerdr-relay ./cmd/nerdr-relay
 ./nerdr-relay --data ~/.local/share/nerdr-relay    # add --fcm KEYFILE to really send
-./nerdr-mobile watch --relay http://127.0.0.1:8787 ~/develop
+./nerdr-mobile watch --relay http://127.0.0.1:8787
 ```
 
 The devices are those the app registered over
@@ -89,7 +99,7 @@ would send:
 
 ```sh
 echo '{"id":1,"op":"push_register","platform":"android","token":"x","name":"test"}' |
-  ./nerdr-mobile serve ~/develop
+  ./nerdr-mobile serve
 ```
 
 The connector keeps its devices and its key in `~/.config/nerdr-mobile`.
@@ -102,7 +112,7 @@ To keep `watch` running, make it a service, for example with systemd in
 Description=nerdr-mobile watch
 
 [Service]
-ExecStart=%h/bin/nerdr-mobile watch --nerdr %h/bin/nerdr --relay http://127.0.0.1:8787 %h/develop
+ExecStart=%h/bin/nerdr-mobile watch --relay http://127.0.0.1:8787
 Restart=always
 
 [Install]

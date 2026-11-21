@@ -25,6 +25,9 @@ type Config struct {
 	// Delay is how long something must have needed you before it is
 	// said. An agent that asks and goes on within it is never mentioned.
 	Delay time.Duration
+	// Forget is how long a folder's nerdr may be away before what needed
+	// you there is taken to need you no longer: its agents have stopped.
+	Forget time.Duration
 	// Notify is given each message, one at a time.
 	Notify func(ctx context.Context, m Message)
 	// Log, if set, is told what goes wrong.
@@ -92,6 +95,8 @@ type folder struct {
 
 	items   map[string]*item // by "a"+agent ID or "q"+question ID
 	waiting int
+	// forget runs while nerdr is away, and fires when it has been long.
+	forget *time.Timer
 }
 
 type watcher struct {
@@ -109,10 +114,11 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Log == nil {
 		cfg.Log = func(string, ...any) {}
 	}
-	w := &watcher{cfg: cfg, out: make(chan Message, 256), folders: map[string]*folder{}, badge: -1}
-	for _, f := range cfg.Folders {
-		w.folders[f] = &folder{name: f, items: map[string]*item{}}
+	if cfg.Forget <= 0 {
+		cfg.Forget = time.Minute
 	}
+	cfg.Config.Log = cfg.Log
+	w := &watcher{cfg: cfg, out: make(chan Message, 256), folders: map[string]*folder{}, badge: -1}
 	follow.New(cfg.Config, w).Start(ctx)
 	for {
 		select {
@@ -124,26 +130,60 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 }
 
+// folder is what is known of the folder name. Called with w.mu held.
+func (w *watcher) folder(name string) *folder {
+	fo := w.folders[name]
+	if fo == nil {
+		fo = &folder{name: name, items: map[string]*item{}}
+		w.folders[name] = fo
+	}
+	return fo
+}
+
 // Folder takes the state anew each time a folder's nerdr is reached.
 func (w *watcher) Folder(f follow.Folder, c *nerdrapi.Client) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	fo := w.folders[f.Folder]
+	fo := w.folder(f.Folder)
 	fo.client = c
 	if c == nil {
 		fo.syncing = false
 		w.cfg.Log("%s: %s", f.Folder, f.Error)
+		if fo.forget == nil {
+			fo.forget = time.AfterFunc(w.cfg.Forget, func() { w.forget(fo) })
+		}
 		return
+	}
+	if fo.forget != nil {
+		fo.forget.Stop()
+		fo.forget = nil
 	}
 	w.cfg.Log("%s: following nerdr %s", f.Folder, f.Nerdr)
 	w.sync(fo)
+}
+
+// forget takes away everything of a folder whose nerdr has been away for
+// long: it was quit, and its agents with it. When it comes back, what
+// waits there is counted, not announced, as at the start.
+func (w *watcher) forget(fo *folder) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	fo.forget = nil
+	if fo.client != nil {
+		return
+	}
+	fo.waiting, fo.synced = 0, false
+	for id := range fo.items {
+		w.drop(fo, id)
+	}
+	w.count()
 }
 
 // Event applies one of nerdr's events.
 func (w *watcher) Event(name string, line json.RawMessage) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	fo := w.folders[name]
+	fo := w.folder(name)
 	if fo.syncing {
 		fo.pending = append(fo.pending, line)
 		return

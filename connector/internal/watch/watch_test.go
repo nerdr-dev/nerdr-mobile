@@ -40,6 +40,7 @@ type fakeNerdr struct {
 	mu    sync.Mutex
 	conn  net.Conn
 	state string // the answer to state
+	down  bool   // nerdr does not run: a connection is closed at once
 	// asked is sent to each time state has been answered.
 	asked chan struct{}
 }
@@ -52,7 +53,12 @@ func (f *fakeNerdr) serve() {
 		}
 		f.mu.Lock()
 		f.conn = conn
+		down := f.down
 		f.mu.Unlock()
+		if down {
+			conn.Close()
+			continue
+		}
 		f.line(`{"api":1,"version":"v0.0.0-fake","root":"/work"}`)
 		sc := bufio.NewScanner(conn)
 		for sc.Scan() {
@@ -116,6 +122,7 @@ func TestWatch(t *testing.T) {
 				},
 			},
 			Delay:  100 * time.Millisecond,
+			Forget: 500 * time.Millisecond,
 			Notify: func(_ context.Context, m Message) { msgs <- m },
 		})
 	}()
@@ -204,7 +211,14 @@ func TestWatch(t *testing.T) {
 	nerdr.conn.Close()
 	nerdr.mu.Unlock()
 	next("e retracted")
-	expect("f done", Done, "f", 1)
+	f := expect("f done", Done, "f", 1)
+
+	// nerdr is quit and stays away: f needs no one any longer.
+	nerdr.mu.Lock()
+	nerdr.down = true
+	nerdr.conn.Close()
+	nerdr.mu.Unlock()
+	expect("f retracted", "", f.Key, 0)
 
 	for _, m := range all {
 		if m.Type == Notify && (m.AgentID == "a" || m.AgentID == "b") {

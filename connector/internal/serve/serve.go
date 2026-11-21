@@ -53,7 +53,7 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	defer cancel()
 	s := &server{cfg: cfg, out: out}
 	s.fo = follow.New(cfg.Config, s)
-	s.write(map[string]any{"protocol": Protocol, "connector": cfg.Version, "folders": cfg.Folders})
+	s.write(map[string]any{"protocol": Protocol, "connector": cfg.Version, "folders": s.fo.Folders()})
 	s.fo.Start(ctx)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), maxLine)
@@ -122,6 +122,10 @@ func (s *server) handle(line []byte) reply {
 		c, err := s.fo.Client(folder)
 		if err == nil {
 			r.Result, err = c.Call(op, req)
+		}
+		if op == "quit" && errors.Is(err, nerdrapi.ErrEnded) {
+			// nerdr can close before it answers a quit.
+			r.Result, err = struct{}{}, nil
 		}
 		if err != nil {
 			r.Result, r.Error = nil, err.Error()

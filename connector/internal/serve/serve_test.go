@@ -40,6 +40,8 @@ func fakeNerdr() {
 			fmt.Println(`{"event":"notice","text":"hello"}`)
 		case "state":
 			fmt.Printf(`{"id":%s,"result":{"root":"/work","tabs":[]}}`+"\n", req.ID)
+		case "quit":
+			os.Exit(0) // as nerdr can: closed before the answer
 		default:
 			fmt.Printf(`{"id":%s,"error":"there is no op %s"}`+"\n", req.ID, req.Op)
 		}
@@ -53,7 +55,9 @@ func TestServe(t *testing.T) {
 		Version: "test",
 		Push:    &push.Devices{Dir: t.TempDir()},
 		Config: follow.Config{
-			Folders: []string{"/work"},
+			// The folder is not named: it is found.
+			Discover: func(context.Context) ([]string, error) { return []string{"/work"}, nil },
+			Retry:    50 * time.Millisecond,
 			Dial: func(ctx context.Context, folder string) (*nerdrapi.Client, error) {
 				cmd := exec.CommandContext(ctx, os.Args[0])
 				cmd.Env = append(os.Environ(), "FAKE_NERDR_API=1")
@@ -160,5 +164,24 @@ func TestServe(t *testing.T) {
 	if l, ok := a["result"].([]any); !ok || len(l) != 0 {
 		t.Errorf("push_devices after unregister = %v", a)
 	}
+
+	// nerdr is quit: it closes without an answer, which is the answer.
+	// The folder is then gone, and comes back when nerdr is started.
+	send(`{"id":12,"op":"quit"}`)
+	answered, gone := false, false
+	for !answered || !gone {
+		m := next("quit and the folder gone", func(m map[string]any) bool {
+			return m["id"] == float64(12) || m["event"] == "folder" && m["running"] == false
+		})
+		if m["event"] == nil {
+			answered = true
+			if m["error"] != nil {
+				t.Errorf("quit = %v", m)
+			}
+		} else {
+			gone = true
+		}
+	}
+	next("the folder back", func(m map[string]any) bool { return m["event"] == "folder" && m["running"] == true })
 	inW.Close()
 }

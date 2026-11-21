@@ -17,6 +17,11 @@ import (
 type Config struct {
 	// Folders are the folders nerdr runs in, as absolute paths.
 	Folders []string
+	// Discover, if set, is asked now and then for the folders nerdr runs
+	// in, and each new one is followed too.
+	Discover func(ctx context.Context) ([]string, error)
+	// Log, if set, is told when Discover fails.
+	Log func(format string, args ...any)
 	// Dial connects to the nerdr of a folder.
 	Dial func(ctx context.Context, folder string) (*nerdrapi.Client, error)
 	// Retry is how long to wait before trying a folder again.
@@ -48,6 +53,7 @@ type Follower struct {
 	h   Handler
 
 	mu      sync.Mutex
+	order   []string // the folders, as they came
 	folders map[string]*Folder
 	clients map[string]*nerdrapi.Client
 }
@@ -59,15 +65,55 @@ func New(cfg Config, h Handler) *Follower {
 	}
 	fo := &Follower{cfg: cfg, h: h, folders: map[string]*Folder{}, clients: map[string]*nerdrapi.Client{}}
 	for _, f := range cfg.Folders {
-		fo.folders[f] = &Folder{Folder: f, Error: "connecting"}
+		fo.add(f)
 	}
 	return fo
+}
+
+// add notes a folder, and says whether it is new.
+func (fo *Follower) add(folder string) bool {
+	fo.mu.Lock()
+	defer fo.mu.Unlock()
+	if fo.folders[folder] != nil {
+		return false
+	}
+	fo.order = append(fo.order, folder)
+	fo.folders[folder] = &Folder{Folder: folder, Error: "connecting"}
+	return true
 }
 
 // Start follows every folder until ctx ends.
 func (fo *Follower) Start(ctx context.Context) {
 	for _, f := range fo.cfg.Folders {
 		go fo.follow(ctx, f)
+	}
+	if fo.cfg.Discover != nil {
+		go fo.discover(ctx)
+	}
+}
+
+// discover follows each folder Discover finds. A folder once found is
+// followed from then on, also while its nerdr does not run.
+func (fo *Follower) discover(ctx context.Context) {
+	said := ""
+	for ctx.Err() == nil {
+		found, err := fo.cfg.Discover(ctx)
+		if err != nil && err.Error() != said && fo.cfg.Log != nil && ctx.Err() == nil {
+			fo.cfg.Log("finding the folders nerdr runs in: %v", err)
+		}
+		said = ""
+		if err != nil {
+			said = err.Error()
+		}
+		for _, f := range found {
+			if fo.add(f) {
+				go fo.follow(ctx, f)
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(fo.cfg.Retry):
+		}
 	}
 }
 
@@ -114,12 +160,12 @@ func (fo *Follower) set(f Folder, c *nerdrapi.Client) {
 	}
 }
 
-// List is every folder and how it is, in the order of the Config.
+// List is every folder and how it is, in the order they came.
 func (fo *Follower) List() []Folder {
 	fo.mu.Lock()
 	defer fo.mu.Unlock()
 	out := []Folder{}
-	for _, f := range fo.cfg.Folders {
+	for _, f := range fo.order {
 		out = append(out, *fo.folders[f])
 	}
 	return out
@@ -128,15 +174,15 @@ func (fo *Follower) List() []Folder {
 // Client is the connection to folder's nerdr; "" is the folder when
 // there is only one.
 func (fo *Follower) Client(folder string) (*nerdrapi.Client, error) {
-	if folder == "" && len(fo.cfg.Folders) == 1 {
-		folder = fo.cfg.Folders[0]
-	}
 	fo.mu.Lock()
 	defer fo.mu.Unlock()
+	if folder == "" && len(fo.order) == 1 {
+		folder = fo.order[0]
+	}
 	f := fo.folders[folder]
 	if f == nil {
 		if folder == "" {
-			return nil, fmt.Errorf("say which folder: the connector serves %d", len(fo.cfg.Folders))
+			return nil, fmt.Errorf("say which folder: the connector serves %d", len(fo.order))
 		}
 		return nil, fmt.Errorf("the connector does not serve the folder %q", folder)
 	}
@@ -144,4 +190,11 @@ func (fo *Follower) Client(folder string) (*nerdrapi.Client, error) {
 		return c, nil
 	}
 	return nil, fmt.Errorf("nerdr is not reached in %s: %s", folder, f.Error)
+}
+
+// Folders are the folders followed, in the order they came.
+func (fo *Follower) Folders() []string {
+	fo.mu.Lock()
+	defer fo.mu.Unlock()
+	return append([]string{}, fo.order...)
 }

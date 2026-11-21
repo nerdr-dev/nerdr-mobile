@@ -4,6 +4,8 @@
 //	nerdr-mobile serve [--nerdr PATH] [FOLDER...]
 //	nerdr-mobile watch [--nerdr PATH] [--relay URL] [--delay 5s] [FOLDER...]
 //
+// With no FOLDER, every folder nerdr runs in is followed, as they come.
+//
 // serve speaks the app's protocol (docs/protocol.md) on standard input and
 // output, so the app reaches it with `ssh HOST nerdr-mobile serve`.
 //
@@ -14,6 +16,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -49,12 +52,8 @@ func main() {
 		delay = fs.Duration("delay", 5*time.Second, "how long an agent must have needed you before it is said")
 	}
 	_ = fs.Parse(os.Args[2:])
-	args := fs.Args()
-	if len(args) == 0 {
-		args = []string{"~"}
-	}
 	var folders []string
-	for _, a := range args {
+	for _, a := range fs.Args() {
 		f, err := expand(a)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "nerdr-mobile:", err)
@@ -64,11 +63,16 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	program := findNerdr(*nerdr)
 	cfg := follow.Config{
 		Folders: folders,
 		Dial: func(ctx context.Context, folder string) (*nerdrapi.Client, error) {
-			return nerdrapi.Start(exec.CommandContext(ctx, *nerdr, "api", folder))
+			return nerdrapi.Start(exec.CommandContext(ctx, program, "api", folder))
 		},
+	}
+	if len(folders) == 0 {
+		// With no folder named, every folder nerdr runs in is followed.
+		cfg.Discover = func(ctx context.Context) ([]string, error) { return running(ctx, program) }
 	}
 	logf := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "nerdr-mobile: "+format+"\n", args...)
@@ -97,6 +101,54 @@ func main() {
 		fmt.Fprintln(os.Stderr, "nerdr-mobile:", err)
 		os.Exit(1)
 	}
+}
+
+// findNerdr is where the nerdr program is. SSH and services run without
+// the login shell's PATH, so nerdr's usual place is looked in too.
+func findNerdr(name string) string {
+	if _, err := exec.LookPath(name); err == nil || name != "nerdr" {
+		return name
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if path := filepath.Join(home, ".local", "bin", "nerdr"); executable(path) {
+			return path
+		}
+	}
+	return name
+}
+
+func executable(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
+}
+
+// running are the folders nerdr runs in now, as `nerdr list --json`
+// says them.
+func running(ctx context.Context, program string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, program, "list", "--json")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n"); msg != "" {
+			return nil, errors.New(msg)
+		}
+		return nil, err
+	}
+	var list []struct {
+		Root    string `json:"root"`
+		Running bool   `json:"running"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, fmt.Errorf("nerdr list --json: %w", err)
+	}
+	var folders []string
+	for _, n := range list {
+		if n.Running && n.Root != "" {
+			folders = append(folders, n.Root)
+		}
+	}
+	return folders, nil
 }
 
 // expand is path as an absolute one, with a leading ~ as the home folder.

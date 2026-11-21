@@ -18,6 +18,10 @@ import (
 // maxLine is the longest line nerdr's API sends, and a little more.
 const maxLine = 4<<20 + 1024
 
+// ErrEnded is Call's error when the connection ended before the answer
+// came. For a quit that is the answer: nerdr may close before it says so.
+var ErrEnded = errors.New("the connection to nerdr ended before it answered")
+
 // Welcome is the first line of `nerdr api`.
 type Welcome struct {
 	API     int    `json:"api"`
@@ -151,7 +155,7 @@ func (c *Client) Call(op string, params map[string]json.RawMessage) (json.RawMes
 	}
 	a, ok := <-ch
 	if !ok {
-		return nil, errors.New("the connection to nerdr ended before it answered")
+		return nil, ErrEnded
 	}
 	if a.Error != "" {
 		return nil, errors.New(a.Error)

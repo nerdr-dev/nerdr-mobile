@@ -20,8 +20,10 @@ The connector speaks first, with the welcome:
 {"protocol":0,"connector":"v0.1.0","folders":["/home/you/develop"]}
 ```
 
-`folders` are the folders the connector serves; each has a nerdr of its
-own.
+`folders` are the folders the connector serves so far; each has a nerdr
+of its own. Started with no folder named, the connector serves every
+folder nerdr runs in on the machine, and finds them as they come: a new
+one arrives with a `folder` event, and the list can be empty at first.
 
 ## Requests
 
@@ -41,9 +43,19 @@ own.
 |---|---|
 | `folders` | The folders, and whether nerdr is reached in each: `[{"folder":…,"running":true,"nerdr":"v0.9.0"}]`, or `"running":false` with `error` |
 | `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
-| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab` |
+| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `quit` |
 
 `subscribe` is refused: the connector subscribes to every folder itself.
+
+`quit` stops the folder's nerdr and its agents. nerdr cannot be started
+again through the protocol, so the app should ask before it sends it.
+The folder then goes, with a `folder` event, until nerdr is started
+there again.
+
+What nerdr's requests take and answer, and what its events carry, is in
+[nerdr's API](https://nerdr.app/api/requests/), also as
+[JSON Schema](https://nerdr.app/api/schema/) to generate the app's types
+from (`nerdr api --schema`).
 
 ## Events
 
@@ -51,7 +63,7 @@ Lines with an `event` field and no `id`.
 
 | `event` | Fields | When |
 |---|---|---|
-| `folder` | `folder`, `running`, `nerdr`, `error` | nerdr in a folder was reached, or no longer is. The connector keeps trying |
+| `folder` | `folder`, `running`, `nerdr`, `error` | nerdr in a folder was reached, or no longer is, or a folder was found. The connector keeps trying |
 | nerdr's own | as in nerdr's API, plus `folder` | `agent`, `waiting`, `tab_opened`, `tab_closed`, `tab`, `question`, `answered`, `notice`, `lost` |
 
 To follow along: wait for a `folder` event with `running` true, ask that
@@ -122,6 +134,8 @@ owns the words and their language. On Android it is in the channel
 The connector waits a few seconds before a `notify`, so an agent that
 asks and goes on at once is never mentioned; it says each thing once;
 and what already waited when it started is counted, not announced.
+When nerdr in a folder has been away for a minute, as after `quit`, its
+notifications are retracted.
 
 ## Not yet in the protocol
 
@@ -131,6 +145,7 @@ and what already waited when it started is counted, not announced.
 - Choosing which folders, tabs or kinds notify a device.
 - Telling the app whether `watch` runs and reaches the relay.
 - Encrypting a notification for the device, so that it can say more.
+- Starting nerdr in a folder: nerdr's API is only there once nerdr runs.
 - What nerdr's API lacks: closing a tab, new panes, diffs, the task
   queue, a styled screen. For notifications: whether you are at nerdr
   yourself. Without it a phone is notified of what you are looking at,
