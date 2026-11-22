@@ -62,18 +62,85 @@ Future<Dictation> dictationFor(Settings settings) async {
   }
 }
 
-/// The phone's own recognizer, through speech_to_text: Android's, or
-/// Apple's on iOS.
+/// The phone's speech recognizer, as [SystemDictation] uses it: one for
+/// the whole app.
+abstract class Recognizer {
+  Future<bool> initialize({
+    required void Function(String error) onError,
+    required void Function(String status) onStatus,
+  });
+
+  Future<void> listen({
+    required void Function(String words, bool isFinal) onResult,
+    required SpeechListenOptions options,
+  });
+
+  bool get isListening;
+  Future<void> stop();
+  Future<void> cancel();
+}
+
+/// The recognizer of speech_to_text: Android's, or Apple's on iOS.
+class SpeechToTextRecognizer implements Recognizer {
+  final _speech = SpeechToText();
+
+  @override
+  Future<bool> initialize({
+    required void Function(String error) onError,
+    required void Function(String status) onStatus,
+  }) => _speech.initialize(
+    onError: (e) => onError(e.errorMsg),
+    onStatus: onStatus,
+  );
+
+  @override
+  Future<void> listen({
+    required void Function(String words, bool isFinal) onResult,
+    required SpeechListenOptions options,
+  }) async {
+    await _speech.listen(
+      onResult: (SpeechRecognitionResult r) =>
+          onResult(r.recognizedWords, r.finalResult),
+      listenOptions: options,
+    );
+  }
+
+  @override
+  bool get isListening => _speech.isListening;
+
+  @override
+  Future<void> stop() => _speech.stop();
+
+  @override
+  Future<void> cancel() => _speech.cancel();
+}
+
+/// The phone's own recognizer.
+///
+/// There is one recognizer, and more than one screen may use it, a new
+/// one starting while an old one still stops. So what is done with it is
+/// done one thing at a time, and only the dictation that started it last
+/// (its owner) stops or cancels it.
 class SystemDictation implements Dictation {
   SystemDictation(this.config);
 
   final VoiceConfig config;
 
-  static final _speech = SpeechToText();
+  @visibleForTesting
+  static Recognizer recognizer = SpeechToTextRecognizer();
 
-  /// The dictation listening now. speech_to_text is initialized once,
-  /// with its listeners, so they reach the current one through this.
-  static SystemDictation? _active;
+  /// The dictation that started the recognizer last. speech_to_text is
+  /// initialized once, with its listeners, so they reach it through this.
+  static SystemDictation? _owner;
+
+  static Future<void> _last = Future.value();
+
+  /// Runs f once all before it are done.
+  static Future<T> _serial<T>(Future<T> Function() f) {
+    final r = _last.then((_) => f());
+    _last = r.then((_) {}, onError: (_) {});
+    return r;
+  }
 
   var _text = '';
   String? _error;
@@ -84,15 +151,14 @@ class SystemDictation implements Dictation {
   }
 
   @override
-  Future<void> start(void Function(String text) onPartial) async {
-    _active = this;
-    final ok = await _speech.initialize(
+  Future<void> start(void Function(String text) onPartial) => _serial(() async {
+    final ok = await recognizer.initialize(
       onError: (e) {
-        _active?._error = e.errorMsg;
-        _active?._done();
+        _owner?._error = e;
+        _owner?._done();
       },
       onStatus: (s) {
-        if (s == SpeechToText.doneStatus) _active?._done();
+        if (s == SpeechToText.doneStatus) _owner?._done();
       },
     );
     if (!ok) {
@@ -101,14 +167,18 @@ class SystemDictation implements Dictation {
         'microphone was not allowed.',
       );
     }
+    // Take it over from one that did not stop it.
+    if (recognizer.isListening) await recognizer.cancel();
+    _owner = this;
     _final = Completer<void>();
-    await _speech.listen(
-      onResult: (SpeechRecognitionResult r) {
-        _text = r.recognizedWords;
+    await recognizer.listen(
+      onResult: (words, isFinal) {
+        if (!identical(_owner, this)) return;
+        _text = words;
         onPartial(_text);
-        if (r.finalResult) _done();
+        if (isFinal) _done();
       },
-      listenOptions: SpeechListenOptions(
+      options: SpeechListenOptions(
         listenMode: ListenMode.dictation,
         partialResults: true,
         onDevice: config.onDevice,
@@ -120,11 +190,15 @@ class SystemDictation implements Dictation {
         listenFor: const Duration(minutes: 5),
       ),
     );
-  }
+  });
 
   @override
   Future<String> finish() async {
-    if (_speech.isListening) await _speech.stop();
+    await _serial(() async {
+      if (identical(_owner, this) && recognizer.isListening) {
+        await recognizer.stop();
+      }
+    });
     await _final?.future.timeout(const Duration(seconds: 3), onTimeout: () {});
     if (_text.isEmpty && _error != null) {
       throw DictationException(_describe(_error!));
@@ -133,7 +207,18 @@ class SystemDictation implements Dictation {
   }
 
   @override
-  Future<void> cancel() => _speech.cancel();
+  Future<void> cancel() => _serial(() async {
+    if (!identical(_owner, this)) return;
+    _owner = null;
+    await recognizer.cancel();
+  });
+
+  /// For tests: forgets the owner, and what was under way.
+  @visibleForTesting
+  static void reset() {
+    _owner = null;
+    _last = Future.value();
+  }
 
   static String _describe(String e) => switch (e) {
     'error_no_match' || 'error_speech_timeout' => 'Nothing was heard.',

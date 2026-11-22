@@ -102,47 +102,54 @@ class _AgentInputState extends State<AgentInput> {
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: voice,
-      builder: (context, _) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: input,
-                  minLines: 1,
-                  maxLines: 5,
-                  textInputAction: TextInputAction.newline,
-                  decoration: InputDecoration(
-                    hintText: voice.state == VoiceState.listening
-                        ? 'Listening…'
-                        : widget.canSend && !widget.blocked
-                        ? 'Message'
-                        : 'Type',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
+      builder: (context, _) {
+        // While it listens or transcribes, the field and the buttons
+        // wait: what was heard would overwrite what was typed, or bring
+        // back what was sent.
+        final busy = voice.state != VoiceState.idle;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: input,
+                    readOnly: busy,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.newline,
+                    decoration: InputDecoration(
+                      hintText: voice.state == VoiceState.listening
+                          ? 'Listening…'
+                          : widget.canSend && !widget.blocked
+                          ? 'Message'
+                          : 'Type',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
                   ),
                 ),
-              ),
-              if (widget.speech)
-                _MicButton(voice: voice, onListen: _listen, onHeard: _heard),
-              IconButton(
-                icon: const Icon(Icons.keyboard_return),
-                tooltip: 'Type it in now, with enter',
-                onPressed: widget.sending ? null : widget.onType,
-              ),
-              if (widget.canSend)
-                IconButton.filled(
-                  icon: const Icon(Icons.send),
-                  tooltip: 'Send as a message, typed in at its prompt',
-                  onPressed: widget.sending ? null : widget.onSend,
+                if (widget.speech)
+                  _MicButton(voice: voice, onListen: _listen, onHeard: _heard),
+                IconButton(
+                  icon: const Icon(Icons.keyboard_return),
+                  tooltip: 'Type it in now, with enter',
+                  onPressed: widget.sending || busy ? null : widget.onType,
                 ),
-            ],
+                if (widget.canSend)
+                  IconButton.filled(
+                    icon: const Icon(Icons.send),
+                    tooltip: 'Send as a message, typed in at its prompt',
+                    onPressed: widget.sending || busy ? null : widget.onSend,
+                  ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -171,12 +178,33 @@ class _MicButtonState extends State<_MicButton> {
   Duration? _down;
   var _wasListening = false;
 
+  /// A touch was handled by the pointer events, so the button's own
+  /// press, which follows it, is not handled again. Presses that come
+  /// with no touch, from TalkBack, VoiceOver or a keyboard, toggle.
+  var _touched = false;
+
+  void _press() {
+    if (_touched) {
+      _touched = false;
+      return;
+    }
+    switch (widget.voice.state) {
+      case VoiceState.idle:
+        widget.onListen();
+      case VoiceState.listening:
+        widget.onHeard();
+      case VoiceState.working:
+        break;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Listener(
       // The state is read when the pointer moves, not when built.
       onPointerDown: (e) {
+        _touched = true;
         _down = e.timeStamp;
         final state = widget.voice.state;
         _wasListening = state == VoiceState.listening;
@@ -185,15 +213,21 @@ class _MicButtonState extends State<_MicButton> {
       onPointerUp: (e) {
         final held = _down != null && e.timeStamp - _down! >= hold;
         _down = null;
+        // The press, if it comes, comes in this same event; after it, a
+        // press is not from a touch.
+        scheduleMicrotask(() => _touched = false);
         if (widget.voice.state != VoiceState.listening) return;
         if (_wasListening || held) widget.onHeard();
       },
-      onPointerCancel: (_) => _down = null,
+      onPointerCancel: (_) {
+        _down = null;
+        scheduleMicrotask(() => _touched = false);
+      },
       child: switch (widget.voice.state) {
         VoiceState.idle => IconButton(
           icon: const Icon(Icons.mic_none),
           tooltip: 'Speak: hold, or tap to start and to stop',
-          onPressed: () {},
+          onPressed: _press,
         ),
         VoiceState.listening => IconButton.filled(
           style: IconButton.styleFrom(
@@ -202,13 +236,16 @@ class _MicButtonState extends State<_MicButton> {
           ),
           icon: const Icon(Icons.mic),
           tooltip: 'Stop listening',
-          onPressed: () {},
+          onPressed: _press,
         ),
         VoiceState.working => const Padding(
           padding: EdgeInsets.all(12),
           child: SizedBox.square(
             dimension: 24,
-            child: CircularProgressIndicator(strokeWidth: 2.5),
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              semanticsLabel: 'Turning the speech into text',
+            ),
           ),
         ),
       },

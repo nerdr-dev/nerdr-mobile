@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show SemanticsNode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/src/ui/agent_input.dart';
@@ -9,11 +10,13 @@ void main() {
   late List<FakeDictation> made;
   late TextEditingController input;
   late List<String> spoken;
+  late List<String> pressed;
 
   setUp(() {
     made = [];
     input = TextEditingController();
     spoken = [];
+    pressed = [];
   });
 
   Widget app() => MaterialApp(
@@ -32,8 +35,8 @@ void main() {
             return d;
           },
           onSpoken: (t) async => spoken.add(t),
-          onSend: () {},
-          onType: () {},
+          onSend: () => pressed.add('send'),
+          onType: () => pressed.add('type'),
         ),
       ),
     ),
@@ -112,5 +115,61 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(spoken, isEmpty);
+  });
+
+  testWidgets('the field and its buttons wait while it listens and '
+      'transcribes', (tester) async {
+    input.text = 'Før';
+    await tester.pumpWidget(app());
+    TextField field() => tester.widget<TextField>(find.byType(TextField));
+    IconButton iconButton(IconData i) => tester.widget<IconButton>(
+      find.ancestor(of: find.byIcon(i), matching: find.byType(IconButton)),
+    );
+    expect(field().readOnly, isFalse);
+    expect(iconButton(Icons.send).onPressed, isNotNull);
+
+    await tester.tap(find.byIcon(Icons.mic_none));
+    await tester.pump();
+    expect(field().readOnly, isTrue);
+    expect(iconButton(Icons.send).onPressed, isNull);
+    expect(iconButton(Icons.keyboard_return).onPressed, isNull);
+    await tester.tap(find.byIcon(Icons.send), warnIfMissed: false);
+    await tester.tap(find.byIcon(Icons.keyboard_return), warnIfMissed: false);
+
+    await tester.tap(find.byIcon(Icons.mic));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(field().readOnly, isTrue);
+    expect(iconButton(Icons.send).onPressed, isNull);
+    await tester.tap(find.byIcon(Icons.send), warnIfMissed: false);
+    expect(pressed, isEmpty, reason: 'nothing is sent while it waits');
+
+    made.single.done.complete('etter');
+    await tester.pump();
+    expect(input.text, 'Før etter');
+    expect(field().readOnly, isFalse);
+    await tester.tap(find.byIcon(Icons.send));
+    expect(pressed, ['send']);
+  });
+
+  testWidgets('TalkBack, VoiceOver or a keyboard starts and stops it, with '
+      'no touch', (tester) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(app());
+    // The button's name is its tooltip.
+    FinderBase<SemanticsNode> named(String tooltip) =>
+        find.semantics.byPredicate((n) => n.tooltip == tooltip);
+    tester.semantics.tap(named('Speak: hold, or tap to start and to stop'));
+    await tester.pump();
+    expect(made, hasLength(1));
+    expect(find.byIcon(Icons.mic), findsOneWidget);
+
+    tester.semantics.tap(named('Stop listening'));
+    await tester.pump();
+    expect(made.single.finished, isTrue);
+    made.single.done.complete('hei');
+    await tester.pump();
+    expect(input.text, 'hei');
+    handle.dispose();
   });
 }
