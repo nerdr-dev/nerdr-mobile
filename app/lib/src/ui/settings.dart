@@ -131,13 +131,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _field(host, 'Host', hint: 'box, or box.tailnet.ts.net'),
           _field(user, 'User'),
           _field(port, 'Port', number: true),
-          _field(
-            command,
-            'Command',
-            hint: 'a full path if SSH does not find it',
+          ExpansionTile(
+            title: const Text('Advanced'),
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: EdgeInsets.zero,
+            initiallyExpanded:
+                command.text.trim().isNotEmpty &&
+                command.text.trim() != ServerConfig.defaultCommand,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Text(
+                  'What the app runs over SSH. The app finds nerdr-mobile '
+                  'itself, in PATH or in ~/.local/bin, ~/bin, ~/go/bin, '
+                  '/usr/local/bin and /opt/homebrew/bin; give its full path '
+                  'if it is somewhere else. Add folders to serve only '
+                  'those, as in nerdr-mobile serve ~/develop.',
+                ),
+              ),
+              _field(command, 'Command', hint: ServerConfig.defaultCommand),
+            ],
           ),
           const SizedBox(height: 16),
-          Text('The app\'s SSH key', style: text.titleMedium),
+          Text('The app\'s public SSH key', style: text.titleMedium),
+          const SizedBox(height: 4),
+          const Text(
+            'Add this line to ~/.ssh/authorized_keys on the machine. It is '
+            'the public half, safe to share; the private half stays in the '
+            'phone\'s secure storage and is never shown.',
+          ),
           const SizedBox(height: 8),
           if (key == null)
             const LinearProgressIndicator()
@@ -153,7 +175,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   label: const Text('Copy'),
                   onPressed: () {
                     Clipboard.setData(ClipboardData(text: key!.authorizedKey));
-                    showError(context, 'Copied the key.');
+                    showError(context, 'Copied the public key.');
                   },
                 ),
                 TextButton(

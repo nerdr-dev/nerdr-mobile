@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/foundation.dart';
 
 import 'folder_state.dart';
@@ -62,6 +63,9 @@ class Session extends ChangeNotifier {
   /// State requests in flight, and those to ask again when they are back.
   final _fetching = <String>{};
   final _refetch = <String>{};
+
+  /// Callers waiting for a fetch that starts after they asked, by folder.
+  final _waiting = <String, List<Completer<bool>>>{};
 
   ProtocolClient? get client => _client;
 
@@ -227,19 +231,32 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Asks for folder's state afresh.
-  Future<void> fetch(String folder) async {
+  /// Asks for folder's state afresh; true when it came. The state it
+  /// gives is one asked for after this call: if a fetch is on its way, it
+  /// waits for the one after it.
+  Future<bool> fetch(String folder) async {
     final c = _client;
-    if (c == null) return;
+    if (c == null) {
+      for (final w in _waiting.remove(folder) ?? const <Completer<bool>>[]) {
+        w.complete(false);
+      }
+      return false;
+    }
     if (_fetching.contains(folder)) {
       _refetch.add(folder);
-      return;
+      final w = Completer<bool>();
+      (_waiting[folder] ??= []).add(w);
+      return w.future;
     }
     _fetching.add(folder);
+    // Those who asked before this one began are answered by it.
+    final covered = _waiting.remove(folder) ?? const <Completer<bool>>[];
+    var ok = false;
     try {
       final s = await c.request('state', {'folder': folder});
       if (s is Map<String, dynamic>) {
         _folder(folder).state = NerdrState.fromJson(s);
+        ok = true;
       }
     } catch (_) {
       // The folder event that follows says why.
@@ -247,10 +264,27 @@ class Session extends ChangeNotifier {
       _fetching.remove(folder);
       notifyListeners();
     }
+    for (final w in covered) {
+      w.complete(ok);
+    }
     if (_refetch.remove(folder)) await fetch(folder);
+    return ok;
   }
 
   /// Sends a request of nerdr's API to folder's nerdr.
+  /// Reaches host:port on the machine through the connection, for a
+  /// preview; fails when not connected, or over a transport that cannot.
+  Future<SSHSocket> forward(String host, int port) {
+    final t = _transport;
+    if (t == null) return Future.error(ConnectionClosed('Not connected.'));
+    if (t is! Forwarding) {
+      return Future.error(
+        UnsupportedError('This connection cannot reach ports.'),
+      );
+    }
+    return (t as Forwarding).forward(host, port);
+  }
+
   Future<dynamic> request(
     String folder,
     String op, [
@@ -272,7 +306,7 @@ class Session extends ChangeNotifier {
   /// How much needs the user, in every folder.
   int get needsYou => folders.values.fold(
     0,
-    (n, f) => n + (f.state?.waiting.length ?? 0) + f.questions.length,
+    (n, f) => n + f.waiting.length + f.questions.length,
   );
 
   @override

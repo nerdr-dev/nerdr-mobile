@@ -149,7 +149,9 @@ class _HomeScreenState extends State<HomeScreen> {
       for (final w in waiting)
         ListTile(
           leading: AgentStateIcon(w.agent.state),
-          title: Text(w.tab.name),
+          title: Text(
+            w.tab.repo.isEmpty ? w.tab.name : '${w.tab.repo} · ${w.tab.name}',
+          ),
           subtitle: Text(
             '${w.agent.label} ${agentLook(context, w.agent.state).text}',
           ),
@@ -163,7 +165,10 @@ class _HomeScreenState extends State<HomeScreen> {
             : _FolderMenu(f),
       ),
       if (f.tabs.isEmpty) const _Empty('No tabs.'),
-      for (final t in f.tabs) _TabTile(f, t),
+      for (final g in tabsByRepo(f.tabs)) ...[
+        _RepoHeader(g.repo.isEmpty ? 'No repository' : g.repo, g.tabs),
+        for (final t in g.tabs) _TabTile(f, t),
+      ],
     ];
   }
 
@@ -219,6 +224,46 @@ class _Section extends StatelessWidget {
             ),
           ),
           ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// The repository the tabs under it are in.
+class _RepoHeader extends StatelessWidget {
+  const _RepoHeader(this.repo, this.tabs);
+
+  final String repo;
+  final List<NerdrTab> tabs;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    // As nerdr's sidebar: the group's light, and how many tabs ask you and
+    // are at work, for done outranks working in the light.
+    final asks = tabs.where((t) => t.lit == AgentStates.blocked).length;
+    final working = tabs.where((t) => t.lit == AgentStates.working).length;
+    final small = text.labelLarge;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Row(
+        children: [
+          AgentStateIcon(groupLit(tabs), size: 16),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(repo, style: small, overflow: TextOverflow.ellipsis),
+          ),
+          if (asks > 0)
+            Text('$asks', style: small?.copyWith(color: NerdrColors.red)),
+          if (working > 0)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                '$working',
+                style: small?.copyWith(color: NerdrColors.yellow),
+              ),
+            ),
         ],
       ),
     );
@@ -341,23 +386,14 @@ class _TabTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final small = Theme.of(context).textTheme.bodySmall;
     return ListTile(
-      title: Row(
-        children: [
-          Expanded(child: Text(t.name, overflow: TextOverflow.ellipsis)),
+      leading: AgentStateIcon(
+        t.lit,
+        tip: [
           for (final a in t.agents)
-            Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: Tooltip(
-                message: '${a.label} ${agentLook(context, a.state).text}',
-                child: Icon(
-                  agentLook(context, a.state).icon,
-                  size: 18,
-                  color: agentLook(context, a.state).color,
-                ),
-              ),
-            ),
-        ],
+            '${a.label} ${agentLook(context, a.state).text}',
+        ].join('\n'),
       ),
+      title: Text(t.name, overflow: TextOverflow.ellipsis),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

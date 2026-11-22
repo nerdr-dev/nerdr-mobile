@@ -15,6 +15,7 @@ import (
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/ports"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 )
 
@@ -122,6 +123,14 @@ func (s *server) handle(line []byte) reply {
 		r.Result = s.fo.List()
 	case "subscribe":
 		r.Error = "the connector sends every folder's events without being asked"
+	case "ports":
+		// The servers on the machine, for the app to show through SSH.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ps, err := ports.List(ctx)
+		cancel()
+		if r.Result = ps; err != nil {
+			r.Result, r.Error = nil, err.Error()
+		}
 	case "push_devices", "push_register", "push_set", "push_unregister":
 		res, err := s.push(op, req)
 		if r.Result = res; err != nil {

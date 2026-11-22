@@ -191,6 +191,37 @@ class NerdrTab {
     terminals: _list(j['terminals'], Terminal.fromJson),
   );
 
+  /// The repositories of the tab's branches, sorted and joined, as in
+  /// `api + web`; empty for a tab with no branch.
+  String get repo {
+    final names = {
+      for (final b in branches)
+        if (b.repo.isNotEmpty) b.repo,
+    }.toList()..sort(_byName);
+    return names.join(' + ');
+  }
+
+  /// The tab's light, as nerdr's Tab.Lit: the state of its agents that
+  /// counts most within a tab, where working beats done, for the tab's
+  /// work is not over while any agent is at it.
+  String get lit {
+    // From the tab's own agent, as nerdr's Lit: a tab asleep shows so.
+    final own = agents.where((a) => !a.reviewer).firstOrNull;
+    var best = own?.state ?? AgentStates.exited;
+    for (final a in agents) {
+      // A reviewer only raises the light, while it is at work or asks
+      // (nerdr's AgentLit); its being done is the agent's to show.
+      if (a.reviewer &&
+          a.state != AgentStates.blocked &&
+          a.state != AgentStates.working &&
+          a.state != AgentStates.background) {
+        continue;
+      }
+      if (inTabRank(a.state) > inTabRank(best)) best = a.state;
+    }
+    return best;
+  }
+
   NerdrTab copyWith({String? name, List<Agent>? agents}) => NerdrTab(
     id: id,
     name: name ?? this.name,
@@ -202,6 +233,64 @@ class NerdrTab {
     branches: branches,
     terminals: terminals,
   );
+}
+
+int _byName(String a, String b) {
+  final c = a.toLowerCase().compareTo(b.toLowerCase());
+  return c != 0 ? c : a.compareTo(b);
+}
+
+/// How much a state counts within a tab (nerdr's inTabRank).
+int inTabRank(String state) => switch (state) {
+  AgentStates.blocked => 7,
+  AgentStates.working => 6,
+  AgentStates.background => 5,
+  AgentStates.done => 4,
+  AgentStates.idle => 3,
+  AgentStates.starting => 2,
+  _ => 1,
+};
+
+/// How much a state counts between tabs (nerdr's StatusRank): here done
+/// beats working, as it waits for you.
+int statusRank(String state) => switch (state) {
+  AgentStates.blocked => 7,
+  AgentStates.done => 6,
+  AgentStates.working => 5,
+  AgentStates.background => 4,
+  AgentStates.idle => 3,
+  AgentStates.starting => 2,
+  _ => 1,
+};
+
+/// The light of a group of tabs (nerdr's GroupStatus).
+String groupLit(Iterable<NerdrTab> tabs) {
+  // From the first tab: tabs that are all asleep show so, not as exited,
+  // the two being of one rank.
+  var best = tabs.firstOrNull?.lit ?? AgentStates.exited;
+  for (final t in tabs) {
+    if (statusRank(t.lit) > statusRank(best)) best = t.lit;
+  }
+  return best;
+}
+
+/// Tabs grouped by [NerdrTab.repo]: the repositories in alphabetical order,
+/// and the tabs of each by name. Tabs with no repository come last, under
+/// an empty name.
+List<({String repo, List<NerdrTab> tabs})> tabsByRepo(Iterable<NerdrTab> tabs) {
+  final groups = <String, List<NerdrTab>>{};
+  for (final t in tabs) {
+    groups.putIfAbsent(t.repo, () => []).add(t);
+  }
+  final repos = groups.keys.toList()
+    ..sort((a, b) {
+      if (a.isEmpty != b.isEmpty) return a.isEmpty ? 1 : -1;
+      return _byName(a, b);
+    });
+  return [
+    for (final r in repos)
+      (repo: r, tabs: groups[r]!..sort((a, b) => _byName(a.name, b.name))),
+  ];
 }
 
 /// Something nerdr asks the user, to answer yes or no.
@@ -304,4 +393,76 @@ class PushDevice {
 
   static List<PushDevice> listFromJson(Object? v) =>
       _list(v, PushDevice.fromJson);
+}
+
+/// A TCP port a program listens on, on the machine (the connector's
+/// `ports`).
+class ListeningPort {
+  ListeningPort({
+    required this.port,
+    this.host = '127.0.0.1',
+    this.process = '',
+    this.command = '',
+    this.dir = '',
+    this.http = false,
+  });
+
+  final int port;
+  final String host;
+  final String process;
+  final String command;
+  final String dir;
+  final bool http;
+
+  factory ListeningPort.fromJson(Map<String, dynamic> j) => ListeningPort(
+    port: _int(j['port']),
+    host: j['host'] as String? ?? '127.0.0.1',
+    process: j['process'] as String? ?? '',
+    command: j['command'] as String? ?? '',
+    dir: j['dir'] as String? ?? '',
+    http: j['http'] as bool? ?? false,
+  );
+
+  static List<ListeningPort> listFromJson(Object? v) =>
+      _list(v, ListeningPort.fromJson);
+
+  /// Programs that serve HTTP of their own, not something being built:
+  /// the agents, and nerdr.
+  static const agents = {
+    'claude',
+    'codex',
+    'agy',
+    'gemini',
+    'opencode',
+    'cursor-agent',
+    'nerdr',
+    'nerdr-mobile',
+  };
+
+  /// Whether it is likely a preview: HTTP, and not an agent's own.
+  bool get preview => http && !agents.contains(process);
+
+  /// Whether it runs in dir or under it.
+  bool inDir(String d) =>
+      d.isNotEmpty && dir.isNotEmpty && (dir == d || dir.startsWith('$d/'));
+}
+
+/// The ports to offer for a preview from tab dir: those in the tab first,
+/// then the rest that look like previews; each by port.
+({List<ListeningPort> here, List<ListeningPort> elsewhere}) previewPorts(
+  List<ListeningPort> ports,
+  String dir,
+) {
+  final likely = ports.where((p) => p.preview).toList()
+    ..sort((a, b) => a.port.compareTo(b.port));
+  return (
+    here: [
+      for (final p in likely)
+        if (p.inDir(dir)) p,
+    ],
+    elsewhere: [
+      for (final p in likely)
+        if (!p.inDir(dir)) p,
+    ],
+  );
 }

@@ -18,10 +18,13 @@ flutter run
 ## Setting it up
 
 1. On the machine nerdr runs on, put `nerdr-mobile` (see
-   [the connector](../README.md#try-the-connector)) where SSH finds it, or
-   give the app its full path as the command, as in
-   `/home/you/bin/nerdr-mobile serve`. SSH runs it without your login
-   shell's PATH.
+   [the connector](../README.md#try-the-connector)) in PATH or in one of
+   `~/.local/bin`, `~/bin`, `~/go/bin`, `/usr/local/bin` and
+   `/opt/homebrew/bin`. SSH runs commands without your login shell's PATH,
+   so the app looks in those itself, and says so if it is in none. If it
+   is somewhere else, give its full path as the command, under Advanced
+   in the settings, as in `/opt/nerdr/nerdr-mobile serve`; the command is
+   also where you name folders, to serve only those.
 2. Put the phone and the machine on the same private network, such as
    [Tailscale](https://tailscale.com/). The connector opens no port; only
    SSH needs to be reached.
@@ -45,6 +48,21 @@ In the Android emulator, the machine the emulator runs on is `10.0.2.2`.
   (`seen`). Keys to answer with (`type`: 1, 2, 3, enter, esc, arrows, y, n
   and more), text typed in now with enter, or a message queued for the
   agent's prompt (`send`). Terminals are read and typed into the same way.
+- In a tab: opening a terminal and starting another agent, with a first
+  message if you like, both opened at once; having an agent's work
+  reviewed, by the config's reviewer or one you pick; and closing the
+  tab, keeping its worktree unless you say so, which nerdr refuses when
+  work would be lost, and then offers to close and keep it. These are
+  nerdr's API ops `new_terminal`, `new_agent`, `review` and `close_tab`
+  (nerdr-dev/nerdr#116); an older nerdr says it cannot.
+- A preview of a web server on the machine, as a dev server started in
+  a terminal of the tab: the connector lists the ports (`ports`), those
+  run in the tab's worktree first, and the app forwards the one chosen
+  over its SSH connection, as `ssh -L`, to a port on the phone's
+  loopback, shown in a WebView. No port is opened on the machine or
+  the internet. It needs SSH to allow forwarding: not
+  `no-port-forwarding` on the app's key in `authorized_keys`, nor
+  `AllowTcpForwarding no` in sshd.
 - Speech: a microphone button by the field, when speech is on in the
   settings. Hold it while you speak and let go, or tap it to start and
   tap again to stop. What was heard is put in the field, after what was

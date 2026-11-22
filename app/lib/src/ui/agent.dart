@@ -9,6 +9,7 @@ import '../voice/dictation.dart';
 import '../voice/voice_config.dart';
 import 'agent_input.dart';
 import 'common.dart';
+import 'tab_strip.dart';
 
 /// The keys offered for answering what an agent asks on its screen, as
 /// nerdr's `type` names them, with how they are shown.
@@ -219,8 +220,17 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
             : widget.terminal?.name ?? 'Agent';
         final look = agent == null ? null : agentLook(context, agent.state);
         final blocked = agent?.state == AgentStates.blocked;
+        final tabId = ta?.tab.id ?? widget.tabId;
         return Scaffold(
           appBar: AppBar(
+            bottom: f == null || f.tabs.isEmpty
+                ? null
+                : TabStrip(
+                    folder: f,
+                    tabId: tabId,
+                    agentId: widget.agentId,
+                    many: (f.tab(tabId ?? '')?.agents.length ?? 0) > 1,
+                  ),
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
