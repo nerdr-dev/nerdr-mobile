@@ -22,8 +22,9 @@ The connector speaks first, with the welcome:
 
 `folders` are the folders the connector serves so far; each has a nerdr
 of its own. Started with no folder named, the connector serves every
-folder nerdr runs in on the machine, and finds them as they come: a new
-one arrives with a `folder` event, and the list can be empty at first.
+folder nerdr runs in on the machine: those nerdr runs in when the app
+connects are in the welcome, and a new one arrives later with a `folder`
+event.
 
 ## Requests
 

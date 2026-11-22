@@ -82,9 +82,24 @@ func (fo *Follower) add(folder string) bool {
 	return true
 }
 
+// Find asks Discover once, before Start, so that Folders has the folders
+// nerdr runs in now.
+func (fo *Follower) Find(ctx context.Context) {
+	if fo.cfg.Discover == nil {
+		return
+	}
+	found, err := fo.cfg.Discover(ctx)
+	if err != nil && fo.cfg.Log != nil && ctx.Err() == nil {
+		fo.cfg.Log("finding the folders nerdr runs in: %v", err)
+	}
+	for _, f := range found {
+		fo.add(f)
+	}
+}
+
 // Start follows every folder until ctx ends.
 func (fo *Follower) Start(ctx context.Context) {
-	for _, f := range fo.cfg.Folders {
+	for _, f := range fo.Folders() {
 		go fo.follow(ctx, f)
 	}
 	if fo.cfg.Discover != nil {
