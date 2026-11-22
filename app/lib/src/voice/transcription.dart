@@ -134,8 +134,9 @@ class TranscriptionClient {
     } on FormatException {
       // Not JSON: say what it was, shortly.
     }
-    final b = body.trim();
-    return _safe(b.length > 200 ? '${b.substring(0, 200)}…' : b);
+    // The key is taken out before cutting, or a cut key would stay.
+    final b = _safe(body.trim());
+    return b.length > 200 ? '${b.substring(0, 200)}…' : b;
   }
 
   /// s, with the key taken out should a service echo it.

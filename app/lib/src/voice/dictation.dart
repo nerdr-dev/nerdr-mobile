@@ -162,6 +162,7 @@ class ByokDictation implements Dictation {
   final String? language;
   final String? prompt;
   final AudioRecorder _recorder;
+  var _stopped = false;
 
   @override
   Future<void> start(void Function(String text) onPartial) async {
@@ -184,6 +185,7 @@ class ByokDictation implements Dictation {
 
   @override
   Future<String> finish() async {
+    _stopped = true;
     final path = await _recorder.stop();
     unawaited(_recorder.dispose());
     if (path == null) throw DictationException('Nothing was recorded.');
@@ -201,9 +203,12 @@ class ByokDictation implements Dictation {
 
   @override
   Future<void> cancel() async {
+    // Closing the client also breaks off a transcription under way.
+    client.close();
+    if (_stopped) return;
+    _stopped = true;
     await _recorder.cancel();
     unawaited(_recorder.dispose());
-    client.close();
   }
 }
 
@@ -211,14 +216,24 @@ enum VoiceState { idle, listening, working }
 
 /// The microphone button's state: listening, then the text put in the
 /// field.
+///
+/// Each go is a session, with its own number: cancelling, or disposing,
+/// ends it, and whatever of it is still under way (making the dictation,
+/// starting it, transcribing) sees so when it comes back, stops the
+/// dictation, and gives nothing.
 class VoiceController extends ChangeNotifier {
   VoiceController(this._make);
 
   final DictationFactory _make;
-  Dictation? _current;
   var state = VoiceState.idle;
-  var _cancelled = false;
+  var _session = 0;
   var _disposed = false;
+
+  /// The dictation, once it is listening.
+  Dictation? _current;
+
+  /// The start under way, which finish waits for.
+  Future<void>? _starting;
 
   void _set(VoiceState s) {
     state = s;
@@ -226,50 +241,97 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Starts listening; partial text, if the engine has it, goes to
-  /// onPartial. Errors are thrown.
+  /// onPartial. Errors are thrown, and leave it idle.
   Future<void> start(void Function(String text) onPartial) async {
-    if (state != VoiceState.idle) return;
-    _cancelled = false;
+    if (_disposed || state != VoiceState.idle) return;
+    final id = ++_session;
     _set(VoiceState.listening);
+    final starting = _start(id, onPartial);
+    _starting = starting;
     try {
-      final d = await _make();
-      _current = d;
-      await d.start((t) {
-        if (!_cancelled && state == VoiceState.listening) onPartial(t);
-      });
+      await starting;
     } catch (_) {
-      _current = null;
+      // A start that was cancelled meanwhile fails unheard.
+      if (id != _session) return;
+      _session++;
       _set(VoiceState.idle);
       rethrow;
+    } finally {
+      if (identical(_starting, starting)) _starting = null;
     }
   }
 
-  /// Stops and gives the text, or null if cancelled meanwhile.
+  Future<void> _start(int id, void Function(String) onPartial) async {
+    final d = await _make();
+    if (id != _session) {
+      await _quietly(d.cancel);
+      return;
+    }
+    try {
+      await d.start((t) {
+        if (id == _session && state == VoiceState.listening) onPartial(t);
+      });
+    } catch (_) {
+      await _quietly(d.cancel);
+      rethrow;
+    }
+    if (id != _session) {
+      // Cancelled while it started.
+      await _quietly(d.cancel);
+      return;
+    }
+    _current = d;
+  }
+
+  /// Stops and gives the text, or null if there was nothing listening,
+  /// or it was cancelled meanwhile.
   Future<String?> finish() async {
-    final d = _current;
-    if (d == null || state != VoiceState.listening) return null;
+    if (state != VoiceState.listening) return null;
+    final id = _session;
     _set(VoiceState.working);
     try {
+      if (_starting case final s?) {
+        try {
+          await s;
+        } catch (_) {
+          return null; // start says why.
+        }
+      }
+      final d = _current;
+      if (id != _session || d == null) return null;
       final t = await d.finish();
-      return _cancelled ? null : t;
+      return id == _session ? t : null;
+    } catch (_) {
+      if (id != _session) return null; // Cancelled: its failure is not news.
+      rethrow;
     } finally {
-      if (identical(_current, d)) _current = null;
-      if (state == VoiceState.working) _set(VoiceState.idle);
+      if (id == _session) {
+        _current = null;
+        if (state == VoiceState.working) _set(VoiceState.idle);
+      }
     }
   }
 
   Future<void> cancel() async {
-    _cancelled = true;
+    _session++;
     final d = _current;
     _current = null;
     if (state != VoiceState.idle) _set(VoiceState.idle);
-    await d?.cancel();
+    if (d != null) await _quietly(d.cancel);
+  }
+
+  static Future<void> _quietly(Future<void> Function() f) async {
+    try {
+      await f();
+    } catch (_) {
+      // Stopping what is being thrown away.
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
-    unawaited(cancel().catchError((_) {}));
+    unawaited(cancel());
     super.dispose();
   }
 }

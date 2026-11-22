@@ -150,6 +150,24 @@ void main() {
     expect('$e', isNot(contains('sk-secret-123')));
   });
 
+  test('takes the key out of a long answer before cutting it', () async {
+    const key = 'sk-0123456789abcdefghijklmnopqrstuvwxyz';
+    // The key starts before the cut at 200 characters and ends after it.
+    answer = (res) {
+      res.statusCode = 400;
+      res.write('${'x' * 190} bad key $key and more after it');
+    };
+    final c = client(key: key);
+    final e = await c
+        .transcribe(audio)
+        .then<Object>((_) => 'no error', onError: (Object e) => e);
+    c.close();
+    expect(e, isA<TranscriptionException>());
+    expect('$e', contains('bad key ['));
+    expect('$e', isNot(contains('sk-0123')));
+    expect('$e', isNot(contains('0123456789')));
+  });
+
   test('fails on an answer that is not JSON, or has no text', () async {
     answer = (res) => res.write('<html>bad gateway</html>');
     final c = client();
