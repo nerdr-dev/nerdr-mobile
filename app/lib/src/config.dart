@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pinenacl/ed25519.dart' as ed25519;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'voice/voice_config.dart';
+
 /// Where the connector is, and how to start it.
 class ServerConfig {
   const ServerConfig({
@@ -97,8 +99,8 @@ class HostKey {
   String toString() => '$type $fingerprint';
 }
 
-/// What the app keeps: the server, its host key, the SSH key, and the
-/// device the connector notifies.
+/// What the app keeps: the server, its host key, the SSH key, the
+/// device the connector notifies, and how it listens.
 class Settings {
   Settings(this._prefs, this._secure);
 
@@ -115,6 +117,8 @@ class Settings {
   static const _deviceKey = 'push_device';
   static const _nameKey = 'device_name';
   static const _sshKey = 'ssh_ed25519';
+  static const _voiceKey = 'voice';
+  static String _voiceApiKey(String provider) => 'voice_api_key_$provider';
 
   ServerConfig? get server {
     final s = _prefs.getString(_serverKey);
@@ -175,6 +179,30 @@ class Settings {
 
   /// Forgets the SSH key; a new one is made when next asked for.
   Future<void> resetSshKey() => _secure.delete(key: _sshKey);
+
+  /// How the app listens. Off until set.
+  VoiceConfig get voice {
+    final s = _prefs.getString(_voiceKey);
+    if (s == null) return const VoiceConfig();
+    try {
+      return VoiceConfig.fromJson(jsonDecode(s) as Map<String, dynamic>);
+    } on FormatException {
+      return const VoiceConfig();
+    }
+  }
+
+  Future<void> setVoice(VoiceConfig v) =>
+      _prefs.setString(_voiceKey, jsonEncode(v.toJson()));
+
+  /// The API key for a transcription provider, by its ID. It is kept in
+  /// secure storage only, never in the preferences.
+  Future<String?> voiceApiKey(String provider) =>
+      _secure.read(key: _voiceApiKey(provider));
+
+  Future<void> setVoiceApiKey(String provider, String? key) =>
+      key == null || key.trim().isEmpty
+      ? _secure.delete(key: _voiceApiKey(provider))
+      : _secure.write(key: _voiceApiKey(provider), value: key.trim());
 }
 
 /// An Ed25519 key for SSH.
