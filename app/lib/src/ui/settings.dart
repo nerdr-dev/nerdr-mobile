@@ -7,8 +7,10 @@ import '../protocol/models.dart';
 import '../session.dart';
 import 'common.dart';
 import 'home.dart';
+import 'voice_settings.dart';
 
-/// Where the connector is, the app's SSH key, and the notifications.
+/// Where the connector is, the app's SSH key, speech, and the
+/// notifications.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, this.firstRun = false});
 
@@ -180,6 +182,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
           ],
+          const SizedBox(height: 16),
+          Text('Speech', style: text.titleMedium),
+          const SizedBox(height: 8),
+          VoiceSettings(settings: scope.settings),
           const SizedBox(height: 16),
           Text('Notifications', style: text.titleMedium),
           const SizedBox(height: 8),

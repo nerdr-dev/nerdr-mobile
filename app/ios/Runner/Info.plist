@@ -70,5 +70,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>To hear what you say to the agents, when you hold the microphone button.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>To turn what you say to the agents into text, with Apple's speech recognition.</string>
 </dict>
 </plist>
