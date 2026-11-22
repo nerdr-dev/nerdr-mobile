@@ -26,6 +26,39 @@ class ServerConfig {
   /// PATH, so it can be a full path.
   final String command;
 
+  /// Where nerdr-mobile is looked for when [command] names it bare and it
+  /// is not in SSH's PATH.
+  static const searched = [
+    r'$HOME/.local/bin',
+    r'$HOME/bin',
+    r'$HOME/go/bin',
+    '/usr/local/bin',
+    '/opt/homebrew/bin',
+  ];
+
+  /// What is run over SSH: [command], but when it starts with a bare
+  /// `nerdr-mobile`, that is looked for in [searched] too, and if it is
+  /// nowhere, said so. It goes through sh, as the login shell may be fish
+  /// or another that is not sh; the rest of the command is left to the
+  /// login shell, as it would be without this, so `~` still works.
+  String get remote {
+    final words = command.trim().split(RegExp(r'\s+'));
+    if (words.first != 'nerdr-mobile') return command;
+    final dirs = searched.map((d) => '"$d"').join(' ');
+    final script =
+        'p=\$(command -v nerdr-mobile) || '
+        'for d in $dirs; do '
+        'if [ -x "\$d/nerdr-mobile" ]; then p="\$d/nerdr-mobile"; break; fi; '
+        'done; '
+        'if [ -z "\$p" ]; then '
+        'echo "nerdr-mobile was not found on the machine: not in PATH, nor in '
+        '${searched.join(', ')}. Put it in one of those, or give its full '
+        'path as the command in the settings." >&2; exit 127; fi; '
+        'exec "\$p" "\$@"';
+    final rest = command.trim().substring('nerdr-mobile'.length);
+    return "sh -c '$script' nerdr-mobile$rest";
+  }
+
   /// How the host is named for its key: host, or host:port.
   String get address => port == 22 ? host : '$host:$port';
 

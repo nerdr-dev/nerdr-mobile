@@ -19,6 +19,13 @@ abstract class Transport {
   Future<void> close();
 }
 
+/// A transport that can also reach a TCP port on the machine, as
+/// `ssh -L`: SSH does, the relay will not.
+abstract class Forwarding {
+  /// A connection to host:port, as seen from the machine.
+  Future<SSHSocket> forward(String host, int port);
+}
+
 /// Opens a transport.
 typedef Dialer = Future<Transport> Function();
 
@@ -45,8 +52,8 @@ class HostKeyPolicy {
   final Future<void> Function(HostKey key) remember;
 }
 
-/// Runs config's command over SSH and speaks over its standard input and
-/// output.
+/// Runs config's command over SSH, as [ServerConfig.remote] puts it, and
+/// speaks over its standard input and output.
 Future<Transport> dialSsh(
   ServerConfig config,
   SshKey key,
@@ -78,7 +85,7 @@ Future<Transport> dialSsh(
   );
   try {
     await client.authenticated.timeout(timeout);
-    final session = await client.execute(config.command);
+    final session = await client.execute(config.remote);
     return _SshTransport(client, session);
   } catch (e) {
     client.close();
@@ -87,7 +94,7 @@ Future<Transport> dialSsh(
   }
 }
 
-class _SshTransport implements Transport {
+class _SshTransport implements Transport, Forwarding {
   _SshTransport(this.client, this.session) {
     session.stderr.listen((b) {
       if (_errors.length < 4096) {
@@ -113,10 +120,34 @@ class _SshTransport implements Transport {
   String get errors => _errors.toString().trim();
 
   @override
+  Future<SSHSocket> forward(String host, int port) async {
+    try {
+      return await client.forwardLocal(host, port);
+    } on SSHChannelOpenError catch (e) {
+      throw ForwardRefused(host, port, '$e');
+    }
+  }
+
+  @override
   Future<void> close() async {
     session.close();
     client.close();
   }
+}
+
+/// The machine's SSH server would not open a connection to a port.
+class ForwardRefused implements Exception {
+  ForwardRefused(this.host, this.port, this.why);
+
+  final String host;
+  final int port;
+  final String why;
+
+  @override
+  String toString() =>
+      'SSH would not reach $host:$port ($why). Is a server there? If the '
+      'app\'s key in authorized_keys has no-port-forwarding, or sshd has '
+      'AllowTcpForwarding no, previews cannot work.';
 }
 
 /// session.stdin takes `Uint8List`; the protocol client gives `List<int>`.

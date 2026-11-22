@@ -26,66 +26,85 @@ String baseName(String path) {
   return parts.isEmpty ? path : parts.last;
 }
 
-/// How an agent's state is shown.
-({IconData icon, Color color, String text}) agentLook(
+/// How an agent's state is shown: the light nerdr shows for it, in the
+/// same xterm colours (internal/app/view.go in nerdr). A filled dot wants
+/// a look (working, asks you, done and not seen yet); a hollow one has
+/// been seen or has nothing to show.
+({String glyph, Color color, String text}) agentLook(
   BuildContext context,
   String state,
-) {
-  final cs = Theme.of(context).colorScheme;
-  return switch (state) {
-    AgentStates.blocked => (
-      icon: Icons.help,
-      color: cs.error,
-      text: 'asks you',
-    ),
-    AgentStates.done => (
-      icon: Icons.check_circle,
-      color: Colors.green,
-      text: 'done',
-    ),
-    AgentStates.working => (
-      icon: Icons.autorenew,
-      color: cs.primary,
-      text: 'working',
-    ),
-    AgentStates.starting => (
-      icon: Icons.hourglass_top,
-      color: cs.primary,
-      text: 'starting',
-    ),
-    AgentStates.background => (
-      icon: Icons.pending,
-      color: cs.primary,
-      text: 'in the background',
-    ),
-    AgentStates.idle => (
-      icon: Icons.radio_button_unchecked,
-      color: cs.outline,
-      text: 'idle',
-    ),
-    AgentStates.asleep => (
-      icon: Icons.bedtime,
-      color: cs.outline,
-      text: 'asleep',
-    ),
-    AgentStates.exited => (
-      icon: Icons.stop_circle,
-      color: cs.outline,
-      text: 'exited',
-    ),
-    _ => (icon: Icons.circle_outlined, color: cs.outline, text: state),
-  };
+) => switch (state) {
+  AgentStates.blocked => (glyph: '●', color: NerdrColors.red, text: 'asks you'),
+  AgentStates.done => (glyph: '●', color: NerdrColors.green, text: 'done'),
+  AgentStates.working => (
+    glyph: '●',
+    color: NerdrColors.yellow,
+    text: 'working',
+  ),
+  AgentStates.background => (
+    glyph: '●',
+    color: NerdrColors.cyan,
+    text: 'in the background',
+  ),
+  AgentStates.idle => (glyph: '○', color: NerdrColors.green, text: 'idle'),
+  AgentStates.starting => (
+    glyph: '○',
+    color: NerdrColors.grey,
+    text: 'starting',
+  ),
+  AgentStates.asleep => (glyph: 'z', color: NerdrColors.blue, text: 'asleep'),
+  AgentStates.exited => (
+    glyph: '◌',
+    color: NerdrColors.darkGrey,
+    text: 'exited',
+  ),
+  _ => (glyph: '○', color: NerdrColors.grey, text: state),
+};
+
+/// The colours of nerdr's lights: xterm-256 colours 196, 46, 220, 45, 244,
+/// 239 and 67.
+abstract final class NerdrColors {
+  static const red = Color(0xFFFF0000);
+  static const green = Color(0xFF00FF00);
+  static const yellow = Color(0xFFFFD700);
+  static const cyan = Color(0xFF00D7FF);
+  static const grey = Color(0xFF808080);
+  static const darkGrey = Color(0xFF4E4E4E);
+  static const blue = Color(0xFF5F87AF);
 }
 
+/// The light of an agent's state, as nerdr draws it.
 class AgentStateIcon extends StatelessWidget {
-  const AgentStateIcon(this.state, {super.key});
+  const AgentStateIcon(this.state, {super.key, this.size = 20, this.tip});
 
   final String state;
+  final double size;
+
+  /// Shown on a long press; the state's text when not given, and none
+  /// when empty.
+  final String? tip;
 
   @override
   Widget build(BuildContext context) {
     final l = agentLook(context, state);
-    return Icon(l.icon, color: l.color);
+    final light = SizedBox(
+      width: size,
+      height: size,
+      child: Center(
+        child: Text(
+          l.glyph,
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+            color: l.color,
+            fontSize: size * 0.8,
+            height: 1,
+            fontWeight: l.glyph == 'z' ? FontWeight.bold : null,
+          ),
+        ),
+      ),
+    );
+    final message = tip ?? l.text;
+    return message.isEmpty ? light : Tooltip(message: message, child: light);
   }
 }
 
