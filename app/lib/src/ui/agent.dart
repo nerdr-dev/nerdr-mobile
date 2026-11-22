@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../protocol/models.dart';
 import '../session.dart';
+import '../voice/dictation.dart';
+import '../voice/voice_config.dart';
 import 'common.dart';
 
 /// The keys offered for answering what an agent asks on its screen, as
@@ -53,6 +55,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   static const lines = 150;
 
   late final Session session;
+  late final VoiceController voice;
   final input = TextEditingController();
   final scroll = ScrollController();
   final across = ScrollController();
@@ -71,7 +74,9 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    session = AppScope.of(context).session;
+    final scope = AppScope.of(context);
+    session = scope.session;
+    voice = VoiceController(() => dictationFor(scope.settings));
     scroll.addListener(() {
       if (!scroll.hasClients) return;
       _follow = scroll.position.pixels >= scroll.position.maxScrollExtent - 24;
@@ -94,6 +99,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    voice.dispose();
     input.dispose();
     scroll.dispose();
     across.dispose();
@@ -186,8 +192,63 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// What the field held when listening began, which the speech is put
+  /// after.
+  var _before = '';
+
+  void _show(String spoken) {
+    final t = spoken.trim();
+    final sep =
+        _before.isEmpty ||
+            _before.endsWith(' ') ||
+            _before.endsWith('\n') ||
+            t.isEmpty
+        ? ''
+        : ' ';
+    final all = '$_before$sep$t';
+    input.value = TextEditingValue(
+      text: all,
+      selection: TextSelection.collapsed(offset: all.length),
+    );
+  }
+
+  Future<void> _listen() async {
+    _before = input.text;
+    try {
+      await voice.start(_show);
+    } catch (e) {
+      if (mounted) showError(context, '$e');
+    }
+  }
+
+  Future<void> _heard() async {
+    final String? t;
+    try {
+      t = await voice.finish();
+    } catch (e) {
+      _show('');
+      if (mounted) showError(context, '$e');
+      return;
+    }
+    if (t == null || !mounted) return;
+    _show(t);
+    if (t.isEmpty) {
+      showError(context, 'Nothing was heard.');
+      return;
+    }
+    if (AppScope.of(context).settings.voice.autoSend) {
+      final f = session.folders[widget.folder];
+      final blocked =
+          widget.agentId != null &&
+          f?.find(widget.agentId!)?.agent.state == AgentStates.blocked;
+      await _submit(now: widget.agentId == null || blocked);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final speech =
+        AppScope.of(context).settings.voice.engine != VoiceEngine.off;
     return ListenableBuilder(
       listenable: session,
       builder: (context, _) {
@@ -244,6 +305,9 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
                 sending: _sending,
                 canSend: widget.agentId != null,
                 blocked: blocked,
+                voice: speech ? voice : null,
+                onListen: _listen,
+                onHeard: _heard,
                 onSend: () => _submit(now: false),
                 onType: () => _submit(now: true),
               ),
@@ -323,17 +387,23 @@ class _Input extends StatelessWidget {
     required this.sending,
     required this.canSend,
     required this.blocked,
+    required this.voice,
+    required this.onListen,
+    required this.onHeard,
     required this.onSend,
     required this.onType,
   });
 
   final TextEditingController controller;
   final bool sending, canSend, blocked;
-  final VoidCallback onSend, onType;
+
+  /// Null when speech is off.
+  final VoiceController? voice;
+  final VoidCallback onListen, onHeard, onSend, onType;
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
+    final field = SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
@@ -347,12 +417,18 @@ class _Input extends StatelessWidget {
                 maxLines: 5,
                 textInputAction: TextInputAction.newline,
                 decoration: InputDecoration(
-                  hintText: canSend && !blocked ? 'Message' : 'Type',
+                  hintText: voice?.state == VoiceState.listening
+                      ? 'Listening…'
+                      : canSend && !blocked
+                      ? 'Message'
+                      : 'Type',
                   border: const OutlineInputBorder(),
                   isDense: true,
                 ),
               ),
             ),
+            if (voice case final v?)
+              _MicButton(voice: v, onListen: onListen, onHeard: onHeard),
             IconButton(
               icon: const Icon(Icons.keyboard_return),
               tooltip: 'Type it in now, with enter',
@@ -367,6 +443,76 @@ class _Input extends StatelessWidget {
           ],
         ),
       ),
+    );
+    final v = voice;
+    if (v == null) return field;
+    return ListenableBuilder(listenable: v, builder: (_, _) => field);
+  }
+}
+
+/// Hold to speak, and let go to stop; or tap to start, and tap again to
+/// stop.
+class _MicButton extends StatefulWidget {
+  const _MicButton({
+    required this.voice,
+    required this.onListen,
+    required this.onHeard,
+  });
+
+  final VoiceController voice;
+  final VoidCallback onListen, onHeard;
+
+  @override
+  State<_MicButton> createState() => _MicButtonState();
+}
+
+class _MicButtonState extends State<_MicButton> {
+  /// Held longer than this, letting go stops; shorter, it was a tap.
+  static const hold = Duration(milliseconds: 400);
+
+  DateTime? _down;
+  var _wasListening = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final state = widget.voice.state;
+    return Listener(
+      onPointerDown: (_) {
+        _down = DateTime.now();
+        _wasListening = state == VoiceState.listening;
+        if (state == VoiceState.idle) widget.onListen();
+      },
+      onPointerUp: (_) {
+        final held = _down != null && DateTime.now().difference(_down!) >= hold;
+        _down = null;
+        if (widget.voice.state != VoiceState.listening) return;
+        if (_wasListening || held) widget.onHeard();
+      },
+      onPointerCancel: (_) => _down = null,
+      child: switch (state) {
+        VoiceState.idle => IconButton(
+          icon: const Icon(Icons.mic_none),
+          tooltip: 'Speak: hold, or tap to start and to stop',
+          onPressed: () {},
+        ),
+        VoiceState.listening => IconButton.filled(
+          style: IconButton.styleFrom(
+            backgroundColor: cs.error,
+            foregroundColor: cs.onError,
+          ),
+          icon: const Icon(Icons.mic),
+          tooltip: 'Stop listening',
+          onPressed: () {},
+        ),
+        VoiceState.working => const Padding(
+          padding: EdgeInsets.all(12),
+          child: SizedBox.square(
+            dimension: 24,
+            child: CircularProgressIndicator(strokeWidth: 2.5),
+          ),
+        ),
+      },
     );
   }
 }
