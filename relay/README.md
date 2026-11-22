@@ -24,8 +24,12 @@ tested against a stand-in for it (`internal/relay/relay_test.go`). There
 was no Firebase project or Apple developer account to try it with, so
 these are not known to work:
 
-- getting an access token with the service account, and FCM taking the
-  messages as they are built in `internal/relay/fcm.go`;
+- FCM taking the messages as they are built in `internal/relay/fcm.go`.
+  Getting an access token with a real service account works, and FCM
+  answers each kind of message sent to a token that is not one with
+  `INVALID_ARGUMENT` for the token; with a real token it is not tried.
+  `internal/relay/live_test.go` sends for real:
+  `FCM_KEY=KEYFILE FCM_TOKEN=TOKEN go test -tags live -run Live -v ./internal/relay/`;
 - FCM's answer for a token that is no longer valid;
 - a notification showing on a phone, with the app's string and the
   count, on Android and on iOS;
