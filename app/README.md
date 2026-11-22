@@ -73,9 +73,11 @@ SSH; the sound never goes to the connector, nerdr or the machine.
 - **The phone's recognizer** (Android's, through `speech_to_text`). Where
   the sound goes is the recognizer's choice, not the app's: unless the
   language is downloaded for offline speech recognition, Google's
-  recognizer sends it to Google. *Keep it on the phone* asks it not to
-  use the network at all, and then it fails if the language is not
-  there. Android's recognizers know Norwegian as Bokmål only, so Nynorsk
+  recognizer sends it to Google. *Prefer the phone* asks it to keep the
+  sound on the phone, but that is a wish, not a promise: from Android 12,
+  where the phone has an on-device recognizer, that one is used; before
+  that, or without one, the usual recognizer is only asked to prefer
+  offline, and may still use the network. The app cannot tell which. Android's recognizers know Norwegian as Bokmål only, so Nynorsk
   is heard as Norwegian (`nb_NO`). On iOS this would be Apple's
   recognizer, with the same caveat.
 - **A provider, with your own key** (BYOK). The app records the sound

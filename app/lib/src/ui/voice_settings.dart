@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -23,6 +24,11 @@ class _VoiceSettingsState extends State<VoiceSettings> {
   final prompt = TextEditingController();
   final key = TextEditingController();
   var _keyLoaded = false;
+
+  /// Counts the key loads, so that one which comes back after another
+  /// was asked for, as when the provider is changed twice quickly, is
+  /// thrown away.
+  var _keyLoad = 0;
   var _showKey = false;
 
   @override
@@ -43,9 +49,14 @@ class _VoiceSettingsState extends State<VoiceSettings> {
     super.dispose();
   }
 
+  /// Loads the key of the provider chosen now. Until it has come, the
+  /// field is not there to edit.
   Future<void> _loadKey() async {
-    final k = await widget.settings.voiceApiKey(v.provider);
-    if (!mounted) return;
+    final load = ++_keyLoad;
+    final provider = v.provider;
+    _keyLoaded = false;
+    final k = await widget.settings.voiceApiKey(provider);
+    if (!mounted || load != _keyLoad || provider != v.provider) return;
     setState(() {
       key.text = k ?? '';
       _keyLoaded = true;
@@ -54,14 +65,17 @@ class _VoiceSettingsState extends State<VoiceSettings> {
 
   Future<void> _set(VoiceConfig n) async {
     final providerChanged = n.provider != v.provider;
-    setState(() => v = n);
+    setState(() {
+      v = n;
+      if (providerChanged) {
+        // The old provider's key is not shown under the new one's name.
+        key.clear();
+        unawaited(_loadKey());
+      }
+    });
     if (url.text != n.url) url.text = n.url;
     if (model.text != n.model) model.text = n.model;
     await widget.settings.setVoice(n);
-    if (providerChanged) {
-      setState(() => _keyLoaded = false);
-      await _loadKey();
-    }
   }
 
   @override
@@ -95,9 +109,9 @@ class _VoiceSettingsState extends State<VoiceSettings> {
         Text(switch (v.engine) {
           VoiceEngine.off => 'No microphone button.',
           VoiceEngine.system =>
-            'The phone\'s own recognizer. Unless its language is downloaded, '
-                'or it is kept on the phone below, the sound may go to Google '
-                '(or Apple, on an iPhone).',
+            'The phone\'s own recognizer. Where the sound goes is up to it: '
+                'unless its language is downloaded, it may go to Google (or '
+                'Apple, on an iPhone).',
           VoiceEngine.byok =>
             'The sound goes from the phone straight to the provider, with '
                 'your key, and nowhere else: not to nerdr or the machine.',
@@ -136,10 +150,13 @@ class _VoiceSettingsState extends State<VoiceSettings> {
           SwitchListTile(
             key: const Key('voice-on-device'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Keep it on the phone'),
+            title: const Text('Prefer the phone'),
             subtitle: const Text(
-              'Never send the sound over the network. It fails unless the '
-              'language is downloaded for speech recognition.',
+              'Asks the recognizer to keep the sound on the phone. It is a '
+              'wish, not a promise: the app cannot tell what the recognizer '
+              'does, and where it has nothing on the phone (before Android '
+              '12, or without the language downloaded) it may still use '
+              'the network. To be sure, use a provider you trust, or none.',
             ),
             value: v.onDevice,
             onChanged: (on) => _set(v.copyWith(onDevice: on)),

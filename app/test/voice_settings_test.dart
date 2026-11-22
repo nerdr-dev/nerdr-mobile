@@ -1,4 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/src/config.dart';
@@ -17,6 +20,28 @@ Future<(Settings, SharedPreferences)> fresh() async {
 /// Everything the preferences hold, as text.
 String allPrefs(SharedPreferences p) =>
     p.getKeys().map((k) => '$k=${p.get(k)}').join('\n');
+
+/// Secure storage whose reads wait until the test lets them through.
+class SlowSecure extends FlutterSecureStorage {
+  const SlowSecure(this.reads);
+
+  final Map<String, List<Completer<String?>>> reads;
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    final c = Completer<String?>();
+    reads.putIfAbsent(key, () => []).add(c);
+    return c.future;
+  }
+}
 
 void main() {
   group('Settings', () {
@@ -190,6 +215,49 @@ void main() {
       expect(s.voice.provider, 'custom');
       expect(s.voice.url, 'http://box:8000/v1');
       expect(s.voice.model, 'Systran/faster-whisper-small');
+    });
+
+    testWidgets('a key that comes late, for a provider no longer chosen, is '
+        'thrown away', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final reads = <String, List<Completer<String?>>>{};
+      final s = Settings(
+        await SharedPreferences.getInstance(),
+        SlowSecure(reads),
+      );
+      await s.setVoice(const VoiceConfig(engine: VoiceEngine.byok));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(child: VoiceSettings(settings: s)),
+          ),
+        ),
+      );
+      // OpenAI's key, asked for first, has not come.
+      expect(find.byKey(const Key('voice-key')), findsNothing);
+
+      await tester.tap(find.text('Groq'));
+      await tester.pump();
+      await tester.tap(find.text('OpenAI'));
+      await tester.pump();
+      expect(find.byKey(const Key('voice-key')), findsNothing);
+
+      // The reads come back the other way round: the last first.
+      final openai = reads['voice_api_key_openai']!;
+      final groq = reads['voice_api_key_groq']!;
+      expect(openai, hasLength(2));
+      expect(groq, hasLength(1));
+      openai.last.complete('sk-openai');
+      await tester.pump();
+      groq.single.complete('gsk-groq');
+      openai.first.complete('sk-stale');
+      await tester.pump();
+
+      expect(find.text('API key for OpenAI'), findsOneWidget);
+      final field = tester.widget<TextField>(
+        find.byKey(const Key('voice-key')),
+      );
+      expect(field.controller!.text, 'sk-openai');
     });
   });
 }

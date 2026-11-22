@@ -98,9 +98,10 @@ class VoiceConfig {
   /// to be looked over.
   final bool autoSend;
 
-  /// Android only: ask the recognizer not to use the network, so the
-  /// sound stays on the phone. It fails if the language is not
-  /// downloaded.
+  /// The phone's recognizer: ask it to keep the sound on the phone. A
+  /// wish only: speech_to_text uses an on-device recognizer where
+  /// Android has one (12 and later), and otherwise asks the usual one to
+  /// prefer offline, which it may not.
   final bool onDevice;
 
   /// For BYOK: the provider's ID, its API base and the model.
