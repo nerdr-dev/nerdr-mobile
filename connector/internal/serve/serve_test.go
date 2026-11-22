@@ -104,7 +104,10 @@ func TestServe(t *testing.T) {
 		}
 	}
 
-	next("welcome", func(m map[string]any) bool { return m["protocol"] == float64(Protocol) })
+	w := next("welcome", func(m map[string]any) bool { return m["protocol"] == float64(Protocol) })
+	if l, _ := w["folders"].([]any); len(l) != 1 || l[0] != "/work" {
+		t.Errorf("the welcome's folders = %v, want the one found", w["folders"])
+	}
 	f := next("folder event", func(m map[string]any) bool { return m["event"] == "folder" && m["running"] == true })
 	if f["folder"] != "/work" || f["nerdr"] != "v0.0.0-fake" {
 		t.Errorf("folder event = %v", f)

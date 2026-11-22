@@ -1,0 +1,145 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dartssh2/dartssh2.dart';
+
+import 'config.dart';
+
+/// A connection the protocol goes over: bytes each way. Today SSH; later
+/// the relay.
+abstract class Transport {
+  Stream<List<int>> get input;
+  StreamSink<List<int>> get output;
+
+  /// What the other side said on its standard error, for when it ends
+  /// without a word of the protocol.
+  String get errors;
+
+  Future<void> close();
+}
+
+/// Opens a transport.
+typedef Dialer = Future<Transport> Function();
+
+/// The server's host key is not the one remembered for it.
+class HostKeyChanged implements Exception {
+  HostKeyChanged(this.address, this.was, this.now);
+
+  final String address;
+  final HostKey was, now;
+
+  @override
+  String toString() =>
+      'The host key of $address has changed, so the app will not connect: '
+      'it was $was, and is now $now. If you know why, forget the old key '
+      'in the settings.';
+}
+
+/// What to do with the server's host key; [known] is the one remembered,
+/// [remember] keeps the first one seen.
+class HostKeyPolicy {
+  HostKeyPolicy({required this.known, required this.remember});
+
+  final HostKey? known;
+  final Future<void> Function(HostKey key) remember;
+}
+
+/// Runs config's command over SSH and speaks over its standard input and
+/// output.
+Future<Transport> dialSsh(
+  ServerConfig config,
+  SshKey key,
+  HostKeyPolicy hostKeys, {
+  Duration timeout = const Duration(seconds: 15),
+}) async {
+  HostKeyChanged? changed;
+  final socket = await SSHSocket.connect(
+    config.host,
+    config.port,
+    timeout: timeout,
+  );
+  final client = SSHClient(
+    socket,
+    username: config.user,
+    identities: [key.pair],
+    keepAliveInterval: const Duration(seconds: 15),
+    onVerifyHostKey: (type, fingerprint) async {
+      final now = HostKey(type, utf8.decode(fingerprint));
+      final was = hostKeys.known;
+      if (was == null) {
+        await hostKeys.remember(now);
+        return true;
+      }
+      if (was == now) return true;
+      changed = HostKeyChanged(config.address, was, now);
+      return false;
+    },
+  );
+  try {
+    await client.authenticated.timeout(timeout);
+    final session = await client.execute(config.command);
+    return _SshTransport(client, session);
+  } catch (e) {
+    client.close();
+    if (changed != null) throw changed!;
+    rethrow;
+  }
+}
+
+class _SshTransport implements Transport {
+  _SshTransport(this.client, this.session) {
+    session.stderr.listen((b) {
+      if (_errors.length < 4096) {
+        _errors.write(utf8.decode(b, allowMalformed: true));
+      }
+    });
+    _output = _Sink(session.stdin);
+    session.done.whenComplete(client.close);
+  }
+
+  final SSHClient client;
+  final SSHSession session;
+  late final _Sink _output;
+  final _errors = StringBuffer();
+
+  @override
+  Stream<List<int>> get input => session.stdout;
+
+  @override
+  StreamSink<List<int>> get output => _output;
+
+  @override
+  String get errors => _errors.toString().trim();
+
+  @override
+  Future<void> close() async {
+    session.close();
+    client.close();
+  }
+}
+
+/// session.stdin takes `Uint8List`; the protocol client gives `List<int>`.
+class _Sink implements StreamSink<List<int>> {
+  _Sink(this._inner);
+
+  final StreamSink<Uint8List> _inner;
+
+  @override
+  void add(List<int> data) =>
+      _inner.add(data is Uint8List ? data : Uint8List.fromList(data));
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _inner.addError(error, stackTrace);
+
+  @override
+  Future addStream(Stream<List<int>> stream) =>
+      _inner.addStream(stream.map(Uint8List.fromList));
+
+  @override
+  Future close() => _inner.close();
+
+  @override
+  Future get done => _inner.done;
+}

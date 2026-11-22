@@ -1,5 +1,126 @@
 # app
 
-The mobile app, for Android and iOS, in Flutter. Not started: run `flutter create` here once Flutter is installed.
+The mobile app, for Android and iOS, in Flutter. It shows which agents
+wait for you and what they ask, and lets you answer them, say yes or no
+to nerdr, and start new tabs. It speaks [the app's
+protocol](../docs/protocol.md) with the connector, over SSH, and nothing
+else: never nerdr's API, and never the relay.
 
-It speaks [the app's protocol](../docs/protocol.md) with the connector, over SSH.
+Android is built and tried first. iOS is written, but not built yet: that
+needs a Mac, or a build in the cloud such as Codemagic, and TestFlight.
+
+```sh
+flutter test
+flutter build apk --debug
+flutter run
+```
+
+## Setting it up
+
+1. On the machine nerdr runs on, put `nerdr-mobile` (see
+   [the connector](../README.md#try-the-connector)) where SSH finds it, or
+   give the app its full path as the command, as in
+   `/home/you/bin/nerdr-mobile serve`. SSH runs it without your login
+   shell's PATH.
+2. Put the phone and the machine on the same private network, such as
+   [Tailscale](https://tailscale.com/). The connector opens no port; only
+   SSH needs to be reached.
+3. In the app, say the host, the user and the port. The app makes an SSH
+   key of its own (Ed25519, kept in the phone's secure storage) and shows
+   its public half: add that line to `~/.ssh/authorized_keys` on the
+   machine.
+4. The first time it connects, the app remembers the machine's host key,
+   and from then on refuses to connect if it changes. It can be forgotten
+   in the settings.
+
+In the Android emulator, the machine the emulator runs on is `10.0.2.2`.
+
+## What it does
+
+- The waiting list: nerdr's questions first, to answer yes or no, then the
+  agents that ask, then those that are done, as nerdr orders them.
+- The tabs, with their agents, status, branches, pull requests and CI.
+- An agent's screen, as plain text, read once a second while it is open
+  (the API has no event for it). Opening it counts as looking at it
+  (`seen`). Keys to answer with (`type`: 1, 2, 3, enter, esc, arrows, y, n
+  and more), text typed in now with enter, or a message queued for the
+  agent's prompt (`send`). Terminals are read and typed into the same way.
+- Waking a tab whose agents were put to sleep, making a new tab, and
+  quitting nerdr in a folder, which the app asks about first: it cannot
+  start nerdr again.
+- More than one folder, as the connector finds them.
+- It connects again when the connection drops, and at once when the app
+  comes back to the front.
+
+The code: `lib/src/protocol/` is the protocol's client and nerdr's types,
+`folder_state.dart` follows a folder's state with its events,
+`session.dart` keeps the connection, `transport.dart` is SSH,
+`push.dart` the notifications, and `ui/` the screens.
+
+## Trying it without nerdr
+
+`tool/fake_nerdr.py` plays nerdr for the connector, with two tabs whose
+agents work, ask and finish by themselves:
+
+```sh
+nerdr-mobile serve --nerdr app/tool/fake_nerdr.py
+```
+
+`test/ssh_e2e_test.dart` runs the app's side against it over real SSH,
+when given an sshd that takes the test's key; see the test for how.
+
+## Notifications
+
+Push comes through Firebase Cloud Messaging, on Android and iOS, from the
+relay; see [the protocol](../docs/protocol.md#notifications). Firebase is
+not in the repository, and the app builds and runs without it, with no
+notifications. To set it up:
+
+1. Make a project in the [Firebase console](https://console.firebase.google.com/)
+   and add an Android app with the package `app.nerdr.mobile`, and an iOS
+   app with the bundle ID `app.nerdr.mobile`.
+2. Put `google-services.json` in `android/app/`, and
+   `GoogleService-Info.plist` in `ios/Runner/` (and add it to the Runner
+   target in Xcode). Both are ignored by git.
+3. For iOS, upload an APNs key to Firebase, and turn on the Push
+   Notifications capability; `ios/Runner/Runner.entitlements` asks for
+   it.
+4. Run the relay with the service account key, and `nerdr-mobile watch`
+   with `--relay`: see [the relay](../relay/README.md).
+
+With Firebase there, the app asks for leave to notify, and registers its
+token with the connector (`push_register`) each time it connects, and
+when Firebase gives it a new one; the device ID the connector gives is
+kept. The settings turn this device's notifications on and off
+(`push_set`), and forget other devices.
+
+- A notification's text is the app's own, in
+  `android/app/src/main/res/values/strings.xml` and
+  `ios/Runner/en.lproj/Localizable.strings`, for the phone shows it when
+  the app does not run. On Android it is in the channel `needs_you`,
+  which the app makes.
+- A tapped notification opens its agent, found by the folder's hash and
+  the agent's ID once the folder's state has come.
+- A `retract` takes the notification with its key away: on Android with
+  the tag FCM gave it, on iOS by its identifier, in
+  `ios/Runner/AppDelegate.swift`, which also sets the count from `badge`.
+- While the app is open it shows no notifications itself: you see what
+  needs you there.
+
+### Not tried
+
+There has been no Firebase project, phone or Apple account to try with,
+so none of this is known to work:
+
+- a notification arriving and showing, with the app's text, on Android
+  and iOS, and tapping it;
+- a `retract` or `badge` handled while the app is in the background or
+  closed. On Android they are data messages of normal priority, and can
+  come late while the phone sleeps. On iOS the app is not promised to be
+  woken at all, and the native channel the Dart side calls is registered
+  only in the app's own engine;
+- the count on Android, which comes with each notification only;
+- iOS at all: it has not been built.
+
+The app cannot tell whether `watch` runs and reaches the relay, so it
+never says notifications work, only whether this device is registered.

@@ -1,0 +1,157 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../app.dart';
+import '../protocol/models.dart';
+import 'agent.dart';
+import 'common.dart';
+
+/// A tab: what it was asked, where the work stands, its agents, branches
+/// and terminals.
+class TabScreen extends StatelessWidget {
+  const TabScreen({super.key, required this.folder, required this.tabId});
+
+  final String folder;
+  final String tabId;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = AppScope.of(context).session;
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) {
+        final t = session.folders[folder]?.tab(tabId);
+        if (t == null) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: const Center(child: Text('The tab is closed.')),
+          );
+        }
+        final text = Theme.of(context).textTheme;
+        final asleep = t.agents.any((a) => a.state == AgentStates.asleep);
+        return Scaffold(
+          appBar: AppBar(title: Text(t.name), actions: [LinkChip(session)]),
+          body: ListView(
+            children: [
+              if (asleep)
+                ListTile(
+                  leading: const Icon(Icons.bedtime),
+                  title: const Text('Its agents were put to sleep'),
+                  trailing: FilledButton.tonal(
+                    onPressed: () => attempt(
+                      context,
+                      () => session.request(folder, 'wake', {'tab': t.id}),
+                    ),
+                    child: const Text('Wake'),
+                  ),
+                ),
+              if (t.status.isNotEmpty)
+                ListTile(title: const Text('Status'), subtitle: Text(t.status)),
+              if (t.task.isNotEmpty)
+                ListTile(
+                  title: const Text('Task'),
+                  subtitle: Text(
+                    t.task,
+                    maxLines: 6,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('Task'),
+                      content: SingleChildScrollView(
+                        child: SelectableText(t.task),
+                      ),
+                    ),
+                  ),
+                ),
+              _header(context, 'Agents'),
+              for (final a in t.agents)
+                ListTile(
+                  leading: AgentStateIcon(a.state),
+                  title: Text(
+                    [
+                      a.label,
+                      if (a.model.isNotEmpty) a.model,
+                      if (a.reviewer) 'reviewer',
+                    ].join('  ·  '),
+                  ),
+                  subtitle: Text(
+                    [
+                      agentLook(context, a.state).text,
+                      if (a.contextPercent case final p?)
+                        'context ${p.round()}%',
+                      if (a.messagesWaiting > 0)
+                        '${a.messagesWaiting} message${a.messagesWaiting == 1 ? '' : 's'} waiting',
+                    ].join(', '),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          AgentScreen(folder: folder, agentId: a.id),
+                    ),
+                  ),
+                ),
+              if (t.branches.isNotEmpty) _header(context, 'Branches'),
+              for (final b in t.branches)
+                ListTile(
+                  title: Text('${b.repo}: ${b.branch}'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      BranchLine(b, showRepo: false),
+                      Text(
+                        '${b.filesChanged} file${b.filesChanged == 1 ? '' : 's'} changed'
+                        '${b.commitsAfterPr > 0 ? ', ${b.commitsAfterPr} commits after the PR' : ''}',
+                        style: text.bodySmall,
+                      ),
+                    ],
+                  ),
+                  trailing: b.prUrl.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.copy),
+                          tooltip: 'Copy the link to the PR',
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: b.prUrl));
+                            showError(context, 'Copied ${b.prUrl}');
+                          },
+                        ),
+                ),
+              if (t.terminals.isNotEmpty) _header(context, 'Terminals'),
+              for (final term in t.terminals)
+                ListTile(
+                  leading: Icon(
+                    term.running ? Icons.terminal : Icons.stop_circle_outlined,
+                  ),
+                  title: Text(term.name),
+                  subtitle: term.command.isEmpty ? null : Text(term.command),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AgentScreen(
+                        folder: folder,
+                        terminal: term,
+                        tabId: t.id,
+                      ),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 24),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _header(BuildContext context, String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+    child: Text(
+      title,
+      style: Theme.of(context).textTheme.titleSmall
+          ?.copyWith(color: Theme.of(context).colorScheme.primary),
+    ),
+  );
+}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
@@ -47,12 +48,20 @@ type reply struct {
 	Error  string          `json:"error,omitempty"`
 }
 
+// findTime is how long the welcome waits for nerdr to say its folders.
+const findTime = 5 * time.Second
+
 // Run serves one app over in and out until in ends.
 func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s := &server{cfg: cfg, out: out}
 	s.fo = follow.New(cfg.Config, s)
+	// The welcome says the folders nerdr runs in now, if nerdr says them
+	// soon; those it finds later come as folder events.
+	find, cancelFind := context.WithTimeout(ctx, findTime)
+	s.fo.Find(find)
+	cancelFind()
 	s.write(map[string]any{"protocol": Protocol, "connector": cfg.Version, "folders": s.fo.Folders()})
 	s.fo.Start(ctx)
 	sc := bufio.NewScanner(in)

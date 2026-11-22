@@ -22,8 +22,9 @@ The connector speaks first, with the welcome:
 
 `folders` are the folders the connector serves so far; each has a nerdr
 of its own. Started with no folder named, the connector serves every
-folder nerdr runs in on the machine, and finds them as they come: a new
-one arrives with a `folder` event, and the list can be empty at first.
+folder nerdr runs in on the machine: those nerdr runs in when the app
+connects are in the welcome, and a new one arrives later with a `folder`
+event.
 
 ## Requests
 
@@ -147,6 +148,10 @@ notifications are retracted.
 - Encrypting a notification for the device, so that it can say more.
 - Starting nerdr in a folder: nerdr's API is only there once nerdr runs.
 - What nerdr's API lacks: closing a tab, new panes, diffs, the task
-  queue, a styled screen. For notifications: whether you are at nerdr
+  queue, a styled screen. For the app:
+  - an event when an agent's or terminal's screen changes. The app reads
+    an open screen once a second instead;
+  - what an agent asks, as its choices and the keys to them. The app
+    offers the usual keys without knowing which the question takes. For notifications: whether you are at nerdr
   yourself. Without it a phone is notified of what you are looking at,
   if you do not answer within the connector's delay.

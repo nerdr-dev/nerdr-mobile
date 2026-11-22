@@ -1,0 +1,197 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+
+import 'config.dart';
+import 'protocol/client.dart';
+
+/// The Android channel notifications are shown in, as the relay names it.
+const channelId = 'needs_you';
+
+/// Where a tapped notification leads: the folder by its key, and the
+/// agent or nerdr's question.
+class OpenTarget {
+  OpenTarget({required this.folder, this.agentId, this.questionId});
+
+  final String folder;
+  final String? agentId;
+  final int? questionId;
+
+  static OpenTarget? fromData(Map<String, dynamic> data) {
+    final folder = data['folder'];
+    if (folder is! String || folder.isEmpty) return null;
+    final agent = data['agent_id'] as String?;
+    return OpenTarget(
+      folder: folder,
+      agentId: agent == null || agent.isEmpty ? null : agent,
+      questionId: int.tryParse(data['question_id'] as String? ?? ''),
+    );
+  }
+}
+
+/// What iOS needs done natively: taking a notification away by its key,
+/// and setting the count. See ios/Runner/AppDelegate.swift.
+const _ios = MethodChannel('app.nerdr.mobile/notifications');
+
+final _local = FlutterLocalNotificationsPlugin();
+
+Future<void> _initLocal() async {
+  await _local.initialize(
+    settings: const InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      iOS: DarwinInitializationSettings(
+        requestAlertPermission: false,
+        requestBadgePermission: false,
+        requestSoundPermission: false,
+      ),
+    ),
+  );
+}
+
+/// Does what a data message asks: retract takes the notification with its
+/// key away, and badge sets the count. A notify is shown by the system.
+Future<void> handleData(Map<String, dynamic> data) async {
+  final type = data['type'];
+  final key = data['key'] as String?;
+  final badge = int.tryParse(data['badge'] as String? ?? '');
+  if (Platform.isAndroid) {
+    // FCM shows a notification with a tag under the ID 0. The count on
+    // Android goes with the notifications themselves.
+    if (type == 'retract' && key != null) {
+      await _local.cancel(id: 0, tag: key);
+    }
+    return;
+  }
+  if (Platform.isIOS) {
+    try {
+      if (type == 'retract' && key != null) {
+        await _ios.invokeMethod('remove', key);
+      }
+      if (badge != null) await _ios.invokeMethod('badge', badge);
+    } on MissingPluginException {
+      // Not in this engine.
+    }
+  }
+}
+
+/// The handler of messages that come while the app is not in front. It
+/// runs on its own, without the rest of the app.
+@pragma('vm:entry-point')
+Future<void> backgroundMessage(RemoteMessage message) async {
+  await Firebase.initializeApp();
+  await _initLocal();
+  await handleData(message.data);
+}
+
+/// Push notifications through Firebase. Without Firebase set up (no
+/// google-services.json or GoogleService-Info.plist), [available] is false
+/// and the rest of the app works without them.
+class Push {
+  Push(this.settings);
+
+  final Settings settings;
+
+  bool available = false;
+
+  /// Why push is not available.
+  String? why;
+
+  String? token;
+
+  /// Called when Firebase gives a new token, to register it.
+  void Function()? onToken;
+
+  final _open = StreamController<OpenTarget>.broadcast();
+
+  /// Notifications the user tapped.
+  Stream<OpenTarget> get opened => _open.stream;
+
+  OpenTarget? _initial;
+
+  /// The notification the app was started from, once.
+  OpenTarget? takeInitial() {
+    final t = _initial;
+    _initial = null;
+    return t;
+  }
+
+  Future<void> init() async {
+    try {
+      await Firebase.initializeApp();
+    } catch (e) {
+      why =
+          'Firebase is not set up in this build of the app, so there are no '
+          'notifications. See app/README.md.';
+      return;
+    }
+    available = true;
+    try {
+      await _initLocal();
+      await _local
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >()
+          ?.createNotificationChannel(
+            const AndroidNotificationChannel(
+              channelId,
+              'Needs you',
+              description: 'An agent asks something or is done, or nerdr asks.',
+              importance: Importance.high,
+            ),
+          );
+      final fm = FirebaseMessaging.instance;
+      FirebaseMessaging.onBackgroundMessage(backgroundMessage);
+      // While the app is open and connected it shows what needs you
+      // itself, so a notification is not shown on top of it.
+      await fm.setForegroundNotificationPresentationOptions();
+      FirebaseMessaging.onMessage.listen((m) => handleData(m.data));
+      FirebaseMessaging.onMessageOpenedApp.listen((m) {
+        final t = OpenTarget.fromData(m.data);
+        if (t != null) _open.add(t);
+      });
+      final first = await fm.getInitialMessage();
+      if (first != null) _initial = OpenTarget.fromData(first.data);
+      await fm.requestPermission();
+      // The registration token, which the relay sends to. register() and
+      // onRegistered give an installation ID for FCM's direct send
+      // instead, which the relay does not speak.
+      // ignore: deprecated_member_use
+      token = await fm.getToken();
+      // ignore: deprecated_member_use
+      fm.onTokenRefresh.listen((t) {
+        token = t;
+        onToken?.call();
+      });
+    } catch (e) {
+      available = false;
+      why = 'Notifications could not be set up: $e';
+    }
+  }
+
+  /// Registers the device with the connector, as on each connection, so a
+  /// new token replaces the old.
+  Future<void> register(ProtocolClient c) async {
+    final t = token;
+    if (!available || t == null) return;
+    final res = await c.request('push_register', {
+      'platform': Platform.isIOS ? 'ios' : 'android',
+      'token': t,
+      'name': settings.deviceName,
+      'device': ?settings.pushDevice,
+    });
+    if (res is Map && res['device'] is String) {
+      await settings.setPushDevice(res['device'] as String);
+    }
+  }
+
+  /// Turns this device's notifications on or off at the connector.
+  Future<void> set(ProtocolClient c, bool on) async {
+    final d = settings.pushDevice;
+    if (d == null) return;
+    await c.request('push_set', {'device': d, 'on': on});
+  }
+}
