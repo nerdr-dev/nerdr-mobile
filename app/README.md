@@ -1,8 +1,8 @@
 # app
 
 The mobile app, for Android and iOS, in Flutter. It shows which agents
-wait for you and what they ask, and lets you answer them, say yes or no
-to nerdr, and start new tabs. It speaks [the app's
+wait for you and what they ask, and lets you answer them, by text or by
+speech, say yes or no to nerdr, and start new tabs. It speaks [the app's
 protocol](../docs/protocol.md) with the connector, over SSH, and nothing
 else: never nerdr's API, and never the relay.
 
@@ -18,10 +18,13 @@ flutter run
 ## Setting it up
 
 1. On the machine nerdr runs on, put `nerdr-mobile` (see
-   [the connector](../README.md#try-the-connector)) where SSH finds it, or
-   give the app its full path as the command, as in
-   `/home/you/bin/nerdr-mobile serve`. SSH runs it without your login
-   shell's PATH.
+   [the connector](../README.md#try-the-connector)) in PATH or in one of
+   `~/.local/bin`, `~/bin`, `~/go/bin`, `/usr/local/bin` and
+   `/opt/homebrew/bin`. SSH runs commands without your login shell's PATH,
+   so the app looks in those itself, and says so if it is in none. If it
+   is somewhere else, give its full path as the command, under Advanced
+   in the settings, as in `/opt/nerdr/nerdr-mobile serve`; the command is
+   also where you name folders, to serve only those.
 2. Put the phone and the machine on the same private network, such as
    [Tailscale](https://tailscale.com/). The connector opens no port; only
    SSH needs to be reached.
@@ -45,6 +48,28 @@ In the Android emulator, the machine the emulator runs on is `10.0.2.2`.
   (`seen`). Keys to answer with (`type`: 1, 2, 3, enter, esc, arrows, y, n
   and more), text typed in now with enter, or a message queued for the
   agent's prompt (`send`). Terminals are read and typed into the same way.
+- In a tab: opening a terminal and starting another agent, with a first
+  message if you like, both opened at once; having an agent's work
+  reviewed, by the config's reviewer or one you pick; and closing the
+  tab, keeping its worktree unless you say so, which nerdr refuses when
+  work would be lost, and then offers to close and keep it. These are
+  nerdr's API ops `new_terminal`, `new_agent`, `review` and `close_tab`
+  (nerdr-dev/nerdr#116); an older nerdr says it cannot.
+- A preview of a web server on the machine, as a dev server started in
+  a terminal of the tab: the connector lists the ports (`ports`), those
+  run in the tab's worktree first, and the app forwards the one chosen
+  over its SSH connection, as `ssh -L`, to a port on the phone's
+  loopback, shown in a WebView. No port is opened on the machine or
+  the internet. It needs SSH to allow forwarding: not
+  `no-port-forwarding` on the app's key in `authorized_keys`, nor
+  `AllowTcpForwarding no` in sshd.
+- Speech: a microphone button by the field, when speech is on in the
+  settings. Hold it while you speak and let go, or tap it to start and
+  tap again to stop. What was heard is put in the field, after what was
+  there, to look over and send as before; or, with *Send at once*, sent
+  as soon as it comes (as a message, or typed in with enter when the
+  agent asks something or it is a terminal). See [Speech and
+  privacy](#speech-and-privacy).
 - Waking a tab whose agents were put to sleep, making a new tab, and
   quitting nerdr in a folder, which the app asks about first: it cannot
   start nerdr again.
@@ -55,7 +80,49 @@ In the Android emulator, the machine the emulator runs on is `10.0.2.2`.
 The code: `lib/src/protocol/` is the protocol's client and nerdr's types,
 `folder_state.dart` follows a folder's state with its events,
 `session.dart` keeps the connection, `transport.dart` is SSH,
-`push.dart` the notifications, and `ui/` the screens.
+`push.dart` the notifications, `voice/` speech, and `ui/` the screens.
+
+## Speech and privacy
+
+Speech is off until it is turned on in the settings, with one of two
+engines. Either way the text goes to nerdr as typed text would, over
+SSH; the sound never goes to the connector, nerdr or the machine.
+
+- **The phone's recognizer** (Android's, through `speech_to_text`). Where
+  the sound goes is the recognizer's choice, not the app's: unless the
+  language is downloaded for offline speech recognition, Google's
+  recognizer sends it to Google. *Prefer the phone* asks it to keep the
+  sound on the phone, but that is a wish, not a promise: from Android 12,
+  where the phone has an on-device recognizer, that one is used; before
+  that, or without one, the usual recognizer is only asked to prefer
+  offline, and may still use the network. The app cannot tell which. Android's recognizers know Norwegian as Bokmål only, so Nynorsk
+  is heard as Norwegian (`nb_NO`). On iOS this would be Apple's
+  recognizer, with the same caveat.
+- **A provider, with your own key** (BYOK). The app records the sound
+  (AAC, 16 kHz mono, in the app's cache, deleted once sent) and sends it
+  from the phone straight to the provider, as
+  `POST <URL>/audio/transcriptions`, multipart with `file`, `model`, and
+  `language` and `prompt` if set: the OpenAI-compatible endpoint, which
+  OpenAI (`gpt-4o-transcribe`, `whisper-1`), Groq (`whisper-large-v3`)
+  and self-hosted servers such as faster-whisper's have. The provider
+  sees the sound and the text, under its own terms; nothing else does.
+  The key is kept in the phone's secure storage (Keystore on Android,
+  Keychain on iOS), one for each provider, and never in the preferences
+  or the logs, and is sent to that provider's URL only.
+
+The language can be automatic, which copes best with Norwegian mixed with
+English technical words, or locked to Nynorsk, Bokmål or English. For
+BYOK, *Words it should know* is sent as the prompt: Whisper takes it as
+context and follows its spelling and style, so writing it in Nynorsk
+helps it answer in Nynorsk.
+
+Not tried yet on a phone: the recording, the recognizer, and the
+providers' answers to `language=nn`. The client is tested against a
+fake server (`test/transcription_test.dart`).
+
+Later, perhaps: Whisper or Parakeet on the phone (whisper.cpp or
+sherpa-onnx), and short spoken commands (*ja*, *nei*, *ein*, *to*,
+*stopp*) turned into the keys the app sends.
 
 ## Trying it without nerdr
 

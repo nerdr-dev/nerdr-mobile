@@ -43,10 +43,15 @@ event.
 | `op` | Does |
 |---|---|
 | `folders` | The folders, and whether nerdr is reached in each: `[{"folder":…,"running":true,"nerdr":"v0.9.0"}]`, or `"running":false` with `error` |
+| `ports` | The TCP ports programs of the user's listen on, on loopback or every address, for a preview: `[{"port":5173,"host":"127.0.0.1","pid":4242,"process":"node","command":"node …/vite","dir":"/home/you/develop/fix-login/web","http":true}]`. `host` is where to reach it from the machine; `dir` the program's working directory, to match with a tab's; `http` whether it answered an HTTP request. Linux and macOS |
 | `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
 | anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `quit` |
 
 `subscribe` is refused: the connector subscribes to every folder itself.
+
+A preview is not in the protocol: the app opens the port itself, as
+`ssh -L` does, over the SSH connection the protocol goes over, and
+shows it in a WebView. Through the relay there will be no such thing.
 
 `quit` stops the folder's nerdr and its agents. nerdr cannot be started
 again through the protocol, so the app should ask before it sends it.
@@ -147,8 +152,10 @@ notifications are retracted.
 - Telling the app whether `watch` runs and reaches the relay.
 - Encrypting a notification for the device, so that it can say more.
 - Starting nerdr in a folder: nerdr's API is only there once nerdr runs.
-- What nerdr's API lacks: closing a tab, new panes, diffs, the task
-  queue, a styled screen. For the app:
+- What nerdr's API lacks: diffs, the task queue, a styled screen.
+  (Closing a tab, terminals, agents and reviews came with
+  nerdr-dev/nerdr#116: `close_tab`, `new_terminal`, `new_agent`,
+  `review`, passed on by the connector as they are.) For the app:
   - an event when an agent's or terminal's screen changes. The app reads
     an open screen once a second instead;
   - what an agent asks, as its choices and the keys to them. The app

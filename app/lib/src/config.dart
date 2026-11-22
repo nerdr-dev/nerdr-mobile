@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pinenacl/ed25519.dart' as ed25519;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'voice/voice_config.dart';
+
 /// Where the connector is, and how to start it.
 class ServerConfig {
   const ServerConfig({
@@ -25,6 +27,39 @@ class ServerConfig {
   /// The command run over SSH. SSH runs it without the login shell's
   /// PATH, so it can be a full path.
   final String command;
+
+  /// Where nerdr-mobile is looked for when [command] names it bare and it
+  /// is not in SSH's PATH.
+  static const searched = [
+    r'$HOME/.local/bin',
+    r'$HOME/bin',
+    r'$HOME/go/bin',
+    '/usr/local/bin',
+    '/opt/homebrew/bin',
+  ];
+
+  /// What is run over SSH: [command], but when it starts with a bare
+  /// `nerdr-mobile`, that is looked for in [searched] too, and if it is
+  /// nowhere, said so. It goes through sh, as the login shell may be fish
+  /// or another that is not sh; the rest of the command is left to the
+  /// login shell, as it would be without this, so `~` still works.
+  String get remote {
+    final words = command.trim().split(RegExp(r'\s+'));
+    if (words.first != 'nerdr-mobile') return command;
+    final dirs = searched.map((d) => '"$d"').join(' ');
+    final script =
+        'p=\$(command -v nerdr-mobile) || '
+        'for d in $dirs; do '
+        'if [ -x "\$d/nerdr-mobile" ]; then p="\$d/nerdr-mobile"; break; fi; '
+        'done; '
+        'if [ -z "\$p" ]; then '
+        'echo "nerdr-mobile was not found on the machine: not in PATH, nor in '
+        '${searched.join(', ')}. Put it in one of those, or give its full '
+        'path as the command in the settings." >&2; exit 127; fi; '
+        'exec "\$p" "\$@"';
+    final rest = command.trim().substring('nerdr-mobile'.length);
+    return "sh -c '$script' nerdr-mobile$rest";
+  }
 
   /// How the host is named for its key: host, or host:port.
   String get address => port == 22 ? host : '$host:$port';
@@ -64,8 +99,8 @@ class HostKey {
   String toString() => '$type $fingerprint';
 }
 
-/// What the app keeps: the server, its host key, the SSH key, and the
-/// device the connector notifies.
+/// What the app keeps: the server, its host key, the SSH key, the
+/// device the connector notifies, and how it listens.
 class Settings {
   Settings(this._prefs, this._secure);
 
@@ -82,6 +117,8 @@ class Settings {
   static const _deviceKey = 'push_device';
   static const _nameKey = 'device_name';
   static const _sshKey = 'ssh_ed25519';
+  static const _voiceKey = 'voice';
+  static String _voiceApiKey(String provider) => 'voice_api_key_$provider';
 
   ServerConfig? get server {
     final s = _prefs.getString(_serverKey);
@@ -142,6 +179,30 @@ class Settings {
 
   /// Forgets the SSH key; a new one is made when next asked for.
   Future<void> resetSshKey() => _secure.delete(key: _sshKey);
+
+  /// How the app listens. Off until set.
+  VoiceConfig get voice {
+    final s = _prefs.getString(_voiceKey);
+    if (s == null) return const VoiceConfig();
+    try {
+      return VoiceConfig.fromJson(jsonDecode(s) as Map<String, dynamic>);
+    } on FormatException {
+      return const VoiceConfig();
+    }
+  }
+
+  Future<void> setVoice(VoiceConfig v) =>
+      _prefs.setString(_voiceKey, jsonEncode(v.toJson()));
+
+  /// The API key for a transcription provider, by its ID. It is kept in
+  /// secure storage only, never in the preferences.
+  Future<String?> voiceApiKey(String provider) =>
+      _secure.read(key: _voiceApiKey(provider));
+
+  Future<void> setVoiceApiKey(String provider, String? key) =>
+      key == null || key.trim().isEmpty
+      ? _secure.delete(key: _voiceApiKey(provider))
+      : _secure.write(key: _voiceApiKey(provider), value: key.trim());
 }
 
 /// An Ed25519 key for SSH.

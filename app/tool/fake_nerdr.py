@@ -145,10 +145,11 @@ def tick():
 
 
 state_lock = threading.RLock()
+next_pane = 1
 
 
 def handle(req):
-    global subscribed, next_question, next_tab
+    global subscribed, next_question, next_tab, next_pane
     op = req.get("op")
     if op == "subscribe":
         subscribed = True
@@ -221,6 +222,52 @@ def handle(req):
                 event({"event": "agent", "tab_id": tid, "name": branch, "agent": tab["agents"][0]})
         threading.Thread(target=later, daemon=True).start()
         return {"branch": branch}
+    if op in ("new_terminal", "new_agent", "close_tab"):
+        tab = next((t for t in tabs if t["id"] == req.get("tab")), None)
+        if tab is None:
+            raise ValueError(f"there is no tab {req.get('tab')!r}")
+        if op == "close_tab":
+            # As nerdr: with remove, refused while work would be lost; here
+            # while any branch is not pushed.
+            if req.get("remove"):
+                for b in tab["branches"]:
+                    if not b["pushed"]:
+                        raise ValueError(f"not closed: commits not pushed in {b['repo']}; "
+                                         "push them, or close without remove")
+            tabs.remove(tab)
+            event({"event": "tab_closed", "tab_id": tab["id"], "name": tab["name"]})
+            event({"event": "waiting", "waiting": waiting()})
+            what = " and deleted its worktree" if req.get("remove") else ""
+            return {"text": f"closed {tab['name']}{what}"}
+        pid = f"{tab['id']}-p{next_pane}"
+        next_pane += 1
+        if op == "new_terminal":
+            term = {"id": pid, "name": f"terminal {len(tab.get('terminals', [])) + 1}",
+                    "command": "", "running": True}
+            tab.setdefault("terminals", []).append(term)
+            screens[pid] = [f"{tab['dir']} $ "]
+            event({"event": "tab", "tab": tab})
+            return {"id": pid}
+        agent = {"id": pid, "num": max(a["num"] for a in tab["agents"]) + 1,
+                 "kind": req.get("agent") or "claude", "model": req.get("model", ""), "state": "starting"}
+        tab["agents"].append(agent)
+        screens[pid] = [f"Starting {agent['kind']}…"] + ([f"> {req['task']}"] if req.get("task") else [])
+        event({"event": "agent", "tab_id": tab["id"], "name": tab["name"], "agent": agent, "was": ""})
+        return {"id": pid}
+    if op == "review":
+        t, a = find(req.get("agent"))
+        if a is None:
+            raise ValueError("there is no such agent")
+        pid = f"{t['id']}-r{next_pane}"
+        next_pane += 1
+        if a.get("reviewer"):
+            raise ValueError(f"{a['num']}:{a['kind']} is a reviewer itself")
+        rev = {"id": pid, "num": max(x["num"] for x in t["agents"]) + 1, "kind": req.get("by") or "claude",
+               "model": req.get("model", ""), "state": "working", "reviewer": True}
+        t["agents"].append(rev)
+        screens[pid] = [f"Reviewing {a['num']}:{a['kind']}'s work…"]
+        event({"event": "agent", "tab_id": t["id"], "name": t["name"], "agent": rev, "was": ""})
+        return {}
     if op == "quit":
         os._exit(0)
     raise ValueError(f"there is no op {op}")

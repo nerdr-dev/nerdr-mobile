@@ -5,7 +5,11 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../protocol/models.dart';
 import '../session.dart';
+import '../voice/dictation.dart';
+import '../voice/voice_config.dart';
+import 'agent_input.dart';
 import 'common.dart';
+import 'tab_strip.dart';
 
 /// The keys offered for answering what an agent asks on its screen, as
 /// nerdr's `type` names them, with how they are shown.
@@ -53,6 +57,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   static const lines = 150;
 
   late final Session session;
+  late final DictationFactory _dictation;
   final input = TextEditingController();
   final scroll = ScrollController();
   final across = ScrollController();
@@ -71,7 +76,9 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    session = AppScope.of(context).session;
+    final scope = AppScope.of(context);
+    session = scope.session;
+    _dictation = () => dictationFor(scope.settings);
     scroll.addListener(() {
       if (!scroll.hasClients) return;
       _follow = scroll.position.pixels >= scroll.position.maxScrollExtent - 24;
@@ -186,8 +193,22 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// With Send at once, what was heard is sent as the buttons would: as a
+  /// message, or typed in with enter when the agent asks something or it
+  /// is a terminal.
+  Future<void> _spoken(String text) async {
+    if (!AppScope.of(context).settings.voice.autoSend) return;
+    final f = session.folders[widget.folder];
+    final blocked =
+        widget.agentId != null &&
+        f?.find(widget.agentId!)?.agent.state == AgentStates.blocked;
+    await _submit(now: widget.agentId == null || blocked);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final speech =
+        AppScope.of(context).settings.voice.engine != VoiceEngine.off;
     return ListenableBuilder(
       listenable: session,
       builder: (context, _) {
@@ -199,8 +220,17 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
             : widget.terminal?.name ?? 'Agent';
         final look = agent == null ? null : agentLook(context, agent.state);
         final blocked = agent?.state == AgentStates.blocked;
+        final tabId = ta?.tab.id ?? widget.tabId;
         return Scaffold(
           appBar: AppBar(
+            bottom: f == null || f.tabs.isEmpty
+                ? null
+                : TabStrip(
+                    folder: f,
+                    tabId: tabId,
+                    agentId: widget.agentId,
+                    many: (f.tab(tabId ?? '')?.agents.length ?? 0) > 1,
+                  ),
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -239,11 +269,14 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
                 onKey: (k) => _type(keys: [k]),
                 highlight: blocked,
               ),
-              _Input(
+              AgentInput(
                 controller: input,
                 sending: _sending,
                 canSend: widget.agentId != null,
                 blocked: blocked,
+                speech: speech,
+                dictation: _dictation,
+                onSpoken: _spoken,
                 onSend: () => _submit(now: false),
                 onType: () => _submit(now: true),
               ),
@@ -312,60 +345,6 @@ class _Keys extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _Input extends StatelessWidget {
-  const _Input({
-    required this.controller,
-    required this.sending,
-    required this.canSend,
-    required this.blocked,
-    required this.onSend,
-    required this.onType,
-  });
-
-  final TextEditingController controller;
-  final bool sending, canSend, blocked;
-  final VoidCallback onSend, onType;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                minLines: 1,
-                maxLines: 5,
-                textInputAction: TextInputAction.newline,
-                decoration: InputDecoration(
-                  hintText: canSend && !blocked ? 'Message' : 'Type',
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-            ),
-            IconButton(
-              icon: const Icon(Icons.keyboard_return),
-              tooltip: 'Type it in now, with enter',
-              onPressed: sending ? null : onType,
-            ),
-            if (canSend)
-              IconButton.filled(
-                icon: const Icon(Icons.send),
-                tooltip: 'Send as a message, typed in at its prompt',
-                onPressed: sending ? null : onSend,
-              ),
-          ],
-        ),
       ),
     );
   }

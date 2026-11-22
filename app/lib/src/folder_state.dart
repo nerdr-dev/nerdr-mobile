@@ -35,10 +35,25 @@ class FolderState {
   List<Question> get questions => state?.questions ?? const [];
 
   /// The agents that need the user, neediest first: those that ask, then
-  /// those that are done.
-  List<TabAgent> get waiting => [
-    for (final id in state?.waiting ?? const <String>[]) ?find(id),
-  ];
+  /// those that are done. nerdr's list leaves out reviewers, but one that
+  /// asks lights its tab red, so it is put with the others that ask.
+  List<TabAgent> get waiting {
+    final listed = [
+      for (final id in state?.waiting ?? const <String>[]) ?find(id),
+    ];
+    final ids = {for (final w in listed) w.agent.id};
+    final asking = [
+      for (final t in tabs)
+        for (final a in t.agents)
+          if (a.state == AgentStates.blocked && !ids.contains(a.id))
+            (tab: t, agent: a),
+    ];
+    if (asking.isEmpty) return listed;
+    final at = listed.indexWhere((w) => w.agent.state != AgentStates.blocked);
+    return at < 0
+        ? [...listed, ...asking]
+        : [...listed.sublist(0, at), ...asking, ...listed.sublist(at)];
+  }
 
   TabAgent? find(String agentId) {
     for (final t in tabs) {

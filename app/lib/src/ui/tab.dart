@@ -5,6 +5,8 @@ import '../app.dart';
 import '../protocol/models.dart';
 import 'agent.dart';
 import 'common.dart';
+import 'preview.dart';
+import 'tab_actions.dart';
 
 /// A tab: what it was asked, where the work stands, its agents, branches
 /// and terminals.
@@ -30,9 +32,55 @@ class TabScreen extends StatelessWidget {
         final text = Theme.of(context).textTheme;
         final asleep = t.agents.any((a) => a.state == AgentStates.asleep);
         return Scaffold(
-          appBar: AppBar(title: Text(t.name), actions: [LinkChip(session)]),
+          appBar: AppBar(
+            title: Text(t.name),
+            actions: [
+              LinkChip(session),
+              PopupMenuButton<String>(
+                onSelected: (v) async {
+                  if (v != 'close') return;
+                  final closed = await TabActions(context, folder, t).close();
+                  if (closed && context.mounted) Navigator.of(context).pop();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'close', child: Text('Close tab…')),
+                ],
+              ),
+            ],
+          ),
           body: ListView(
             children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.terminal),
+                      label: const Text('Terminal'),
+                      onPressed: () =>
+                          TabActions(context, folder, t).newTerminal(),
+                    ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.smart_toy_outlined),
+                      label: const Text('Agent'),
+                      onPressed: () =>
+                          TabActions(context, folder, t).newAgent(),
+                    ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.public),
+                      label: const Text('Preview'),
+                      onPressed: () => pickPreview(context, folder, t),
+                    ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.rate_review_outlined),
+                      label: const Text('Review'),
+                      onPressed: () => TabActions(context, folder, t).review(),
+                    ),
+                  ],
+                ),
+              ),
               if (asleep)
                 ListTile(
                   leading: const Icon(Icons.bedtime),
@@ -49,7 +97,7 @@ class TabScreen extends StatelessWidget {
                 ListTile(title: const Text('Status'), subtitle: Text(t.status)),
               if (t.task.isNotEmpty)
                 ListTile(
-                  title: const Text('Task'),
+                  title: const Text('Last task'),
                   subtitle: Text(
                     t.task,
                     maxLines: 6,
@@ -58,7 +106,7 @@ class TabScreen extends StatelessWidget {
                   onTap: () => showDialog<void>(
                     context: context,
                     builder: (context) => AlertDialog(
-                      title: const Text('Task'),
+                      title: const Text('Last task'),
                       content: SingleChildScrollView(
                         child: SelectableText(t.task),
                       ),
