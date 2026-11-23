@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/ports"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/starter"
 )
 
 // Protocol is the version of the app's protocol; 0 while it is a draft.
@@ -33,7 +35,20 @@ type Config struct {
 	// Push are the devices that are notified; nil if there are none to
 	// be had.
 	Push *push.Devices
+	// Starter starts nerdr in a folder, and lists those it could be
+	// started in; nil if nerdr cannot be started.
+	Starter Starter
 }
+
+// Starter starts nerdr where it does not run.
+type Starter interface {
+	Stopped(ctx context.Context) ([]starter.Stopped, error)
+	Start(ctx context.Context, folder string) error
+}
+
+// startTime is how long starting nerdr may take: the login shell asked
+// for its environment, and the core started.
+const startTime = 45 * time.Second
 
 type server struct {
 	cfg Config
@@ -131,6 +146,17 @@ func (s *server) handle(line []byte) reply {
 		if r.Result = ps; err != nil {
 			r.Result, r.Error = nil, err.Error()
 		}
+	case "stopped":
+		res, err := s.stopped()
+		if r.Result = res; err != nil {
+			r.Result, r.Error = nil, err.Error()
+		}
+	case "start":
+		if err := s.start(folder); err != nil {
+			r.Error = err.Error()
+		} else {
+			r.Result = struct{}{}
+		}
 	case "push_devices", "push_register", "push_set", "push_unregister":
 		res, err := s.push(op, req)
 		if r.Result = res; err != nil {
@@ -150,6 +176,57 @@ func (s *server) handle(line []byte) reply {
 		}
 	}
 	return r
+}
+
+// stopped are the folders with saved tabs where nerdr could be started:
+// with folders named, only those.
+func (s *server) stopped() ([]starter.Stopped, error) {
+	if s.cfg.Starter == nil {
+		return []starter.Stopped{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	list, err := s.cfg.Starter.Stopped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []starter.Stopped{}
+	for _, f := range list {
+		if s.mayStart(f.Folder) {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// mayStart says whether nerdr may be started in folder: any folder when
+// the connector serves those nerdr runs in, else only those named.
+func (s *server) mayStart(folder string) bool {
+	return s.cfg.Discover != nil || s.fo.Follows(folder)
+}
+
+// start starts nerdr in folder, and follows it there: a folder event says
+// when it is reached.
+func (s *server) start(folder string) error {
+	switch {
+	case s.cfg.Starter == nil:
+		return errors.New("this connector cannot start nerdr")
+	case folder == "":
+		return errors.New("say which folder to start nerdr in")
+	case !s.mayStart(folder):
+		return fmt.Errorf("the connector does not serve the folder %q", folder)
+	}
+	if _, err := s.fo.Client(folder); err == nil {
+		// It runs, and is reached: nothing to start.
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), startTime)
+	defer cancel()
+	if err := s.cfg.Starter.Start(ctx, folder); err != nil {
+		return fmt.Errorf("nerdr could not be started in %s: %w", folder, err)
+	}
+	s.fo.Add(folder)
+	return nil
 }
 
 // push answers the requests about the devices that are notified.

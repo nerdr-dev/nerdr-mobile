@@ -53,7 +53,8 @@ type Follower struct {
 	h   Handler
 
 	mu      sync.Mutex
-	order   []string // the folders, as they came
+	ctx     context.Context // Start's, once it was called
+	order   []string        // the folders, as they came
 	folders map[string]*Folder
 	clients map[string]*nerdrapi.Client
 }
@@ -99,12 +100,33 @@ func (fo *Follower) Find(ctx context.Context) {
 
 // Start follows every folder until ctx ends.
 func (fo *Follower) Start(ctx context.Context) {
+	fo.mu.Lock()
+	fo.ctx = ctx
+	fo.mu.Unlock()
 	for _, f := range fo.Folders() {
 		go fo.follow(ctx, f)
 	}
 	if fo.cfg.Discover != nil {
 		go fo.discover(ctx)
 	}
+}
+
+// Add follows folder too, as Discover finding it would, once Start was
+// called.
+func (fo *Follower) Add(folder string) {
+	fo.mu.Lock()
+	ctx := fo.ctx
+	fo.mu.Unlock()
+	if ctx != nil && fo.add(folder) {
+		go fo.follow(ctx, folder)
+	}
+}
+
+// Follows says whether folder is one of those followed.
+func (fo *Follower) Follows(folder string) bool {
+	fo.mu.Lock()
+	defer fo.mu.Unlock()
+	return fo.folders[folder] != nil
 }
 
 // discover follows each folder Discover finds. A folder once found is

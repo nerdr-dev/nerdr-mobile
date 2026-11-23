@@ -4,16 +4,19 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/starter"
 )
 
 // TestMain runs the test binary as a stand-in for `nerdr api` when asked.
@@ -187,4 +190,107 @@ func TestServe(t *testing.T) {
 	}
 	next("the folder back", func(m map[string]any) bool { return m["event"] == "folder" && m["running"] == true })
 	inW.Close()
+}
+
+// fakeStarter starts nerdr in a folder by letting dial reach it.
+type fakeStarter struct {
+	started chan string
+}
+
+func (f fakeStarter) Stopped(context.Context) ([]starter.Stopped, error) {
+	return []starter.Stopped{{Folder: "/work", Tabs: 2}, {Folder: "/elsewhere", Tabs: 1}}, nil
+}
+
+func (f fakeStarter) Start(_ context.Context, folder string) error {
+	if folder == "/broken" {
+		return errors.New("no folder /broken")
+	}
+	f.started <- folder
+	return nil
+}
+
+// TestStart: nerdr is started in a folder the connector serves, and the
+// folder is reached once it runs; with folders named, no other.
+func TestStart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := make(chan string, 1)
+	var running atomic.Bool
+	cfg := Config{
+		Version: "test",
+		Starter: fakeStarter{started},
+		Config: follow.Config{
+			Folders: []string{"/work"},
+			Retry:   50 * time.Millisecond,
+			Dial: func(ctx context.Context, folder string) (*nerdrapi.Client, error) {
+				if !running.Load() {
+					return nil, errors.New("nerdr does not run")
+				}
+				cmd := exec.CommandContext(ctx, os.Args[0])
+				cmd.Env = append(os.Environ(), "FAKE_NERDR_API=1")
+				return nerdrapi.Start(cmd)
+			},
+		},
+	}
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	outR, outW := io.Pipe()
+	go func() { _ = Run(ctx, cfg, inR, outW); outW.Close() }()
+	lines := make(chan map[string]any, 64)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			var m map[string]any
+			if json.Unmarshal(sc.Bytes(), &m) == nil {
+				lines <- m
+			}
+		}
+		close(lines)
+	}()
+	next := func(what string, want func(m map[string]any) bool) map[string]any {
+		t.Helper()
+		for {
+			select {
+			case m, ok := <-lines:
+				if !ok {
+					t.Fatalf("the connector ended before %s", what)
+				}
+				if want(m) {
+					return m
+				}
+			case <-ctx.Done():
+				t.Fatalf("no %s", what)
+			}
+		}
+	}
+	answer := func(id float64) func(m map[string]any) bool {
+		return func(m map[string]any) bool { return m["id"] == id }
+	}
+	send := func(s string) {
+		t.Helper()
+		if _, err := io.WriteString(inW, s+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	send(`{"id":1,"op":"stopped"}`)
+	a := next("stopped", answer(1))
+	if l, _ := a["result"].([]any); len(l) != 1 || l[0].(map[string]any)["folder"] != "/work" {
+		t.Errorf("stopped = %v, want only the folder served", a)
+	}
+	send(`{"id":2,"op":"start","folder":"/elsewhere"}`)
+	if a := next("start elsewhere", answer(2)); a["error"] == nil {
+		t.Errorf("nerdr was started in a folder not served: %v", a)
+	}
+	send(`{"id":3,"op":"start","folder":"/work"}`)
+	if got := <-started; got != "/work" {
+		t.Errorf("started in %q", got)
+	}
+	running.Store(true)
+	if a := next("start", answer(3)); a["error"] != nil {
+		t.Errorf("start = %v", a)
+	}
+	next("the folder reached", func(m map[string]any) bool {
+		return m["event"] == "folder" && m["folder"] == "/work" && m["running"] == true
+	})
 }
