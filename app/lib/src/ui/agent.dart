@@ -9,6 +9,9 @@ import '../voice/dictation.dart';
 import '../voice/voice_config.dart';
 import 'agent_input.dart';
 import 'common.dart';
+import 'preview.dart';
+import 'tab.dart';
+import 'tab_actions.dart';
 import 'tab_strip.dart';
 
 /// The keys offered for answering what an agent asks on its screen, as
@@ -221,16 +224,17 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
         final look = agent == null ? null : agentLook(context, agent.state);
         final blocked = agent?.state == AgentStates.blocked;
         final tabId = ta?.tab.id ?? widget.tabId;
+        final tab = f?.tab(tabId ?? '');
         return Scaffold(
           appBar: AppBar(
-            bottom: f == null || f.tabs.isEmpty
-                ? null
-                : TabStrip(
-                    folder: f,
-                    tabId: tabId,
+            bottom: PaneStrip.shows(tab)
+                ? PaneStrip(
+                    folder: widget.folder,
+                    tab: tab!,
                     agentId: widget.agentId,
-                    many: (f.tab(tabId ?? '')?.agents.length ?? 0) > 1,
-                  ),
+                    terminalId: widget.terminal?.id,
+                  )
+                : null,
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -247,12 +251,13 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
               ],
             ),
             actions: [
-              IconButton(
-                icon: Icon(_wrap ? Icons.wrap_text : Icons.notes),
-                tooltip: _wrap ? 'Do not wrap lines' : 'Wrap lines',
-                onPressed: () => setState(() => _wrap = !_wrap),
-              ),
               LinkChip(session),
+              NeedsYouButton(
+                session: session,
+                tabId: tabId,
+                agentId: widget.agentId,
+              ),
+              _menu(context, tab),
             ],
           ),
           body: Column(
@@ -284,6 +289,77 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
           ),
         );
       },
+    );
+  }
+
+  /// What can be done from here: what the tab's screen offers, and how
+  /// the screen is shown.
+  Widget _menu(BuildContext context, NerdrTab? tab) {
+    TabActions actions() =>
+        TabActions(context, widget.folder, tab!, replace: true);
+    return PopupMenuButton<String>(
+      onSelected: (v) => switch (v) {
+        'terminal' => actions().newTerminal(),
+        'agent' => actions().newAgent(),
+        'review' => actions().review(),
+        'preview' => pickPreview(context, widget.folder, tab!),
+        'tab' => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => TabScreen(folder: widget.folder, tabId: tab!.id),
+          ),
+        ),
+        _ => setState(() => _wrap = !_wrap),
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'terminal',
+          enabled: tab != null,
+          child: const ListTile(
+            leading: Icon(Icons.terminal),
+            title: Text('New terminal'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'agent',
+          enabled: tab != null,
+          child: const ListTile(
+            leading: Icon(Icons.smart_toy_outlined),
+            title: Text('New agent…'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'review',
+          enabled: tab != null,
+          child: const ListTile(
+            leading: Icon(Icons.rate_review_outlined),
+            title: Text('Code review…'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'preview',
+          enabled: tab != null,
+          child: const ListTile(
+            leading: Icon(Icons.public),
+            title: Text('Preview…'),
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'tab',
+          enabled: tab != null,
+          child: const ListTile(
+            leading: Icon(Icons.info_outline),
+            title: Text('The tab'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'wrap',
+          child: ListTile(
+            leading: Icon(_wrap ? Icons.wrap_text : Icons.notes),
+            title: Text(_wrap ? 'Do not wrap lines' : 'Wrap lines'),
+          ),
+        ),
+      ],
     );
   }
 

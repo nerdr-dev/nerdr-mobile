@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../folder_state.dart';
 import '../protocol/models.dart';
+import '../session.dart';
 import 'agent.dart';
 import 'common.dart';
 import 'tab.dart';
@@ -22,136 +23,139 @@ Agent? agentToOpen(NerdrTab t) {
   return best;
 }
 
-/// A row of the folder's tabs, each with its light, to switch between
-/// them from an agent's screen; and, under it, the agents of this tab
-/// when it has more than one, so one that is started shows at once.
-class TabStrip extends StatefulWidget implements PreferredSizeWidget {
-  const TabStrip({
+/// Switches to screen in place, without an animation or a step to go
+/// back.
+void switchTo(BuildContext context, Widget screen) =>
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder<void>(
+        pageBuilder: (_, _, _) => screen,
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+      ),
+    );
+
+/// Switches to a tab: to the agent of it that needs you most, or to the
+/// tab itself when it has none.
+void switchToTab(BuildContext context, String folder, NerdrTab t) {
+  final a = agentToOpen(t);
+  switchTo(
+    context,
+    a == null
+        ? TabScreen(folder: folder, tabId: t.id)
+        : AgentScreen(folder: folder, agentId: a.id, tabId: t.id),
+  );
+}
+
+/// A row of the panes of one tab, its agents and terminals, each with its
+/// light, to switch between them from one of their screens. Shown only
+/// when the tab has more than one: see [PaneStrip.shows].
+class PaneStrip extends StatefulWidget implements PreferredSizeWidget {
+  const PaneStrip({
     super.key,
     required this.folder,
-    required this.tabId,
-    required this.agentId,
-    required this.many,
+    required this.tab,
+    this.agentId,
+    this.terminalId,
   });
 
-  final FolderState folder;
-  final String? tabId;
-  final String? agentId;
+  final String folder;
+  final NerdrTab tab;
 
-  /// Whether the row of the tab's agents is shown, for the height.
-  final bool many;
+  /// The pane shown now.
+  final String? agentId, terminalId;
 
   static const rowHeight = 44.0;
 
-  @override
-  Size get preferredSize => Size.fromHeight(rowHeight * (many ? 2 : 1));
+  /// Whether tab has other panes than the one shown, to switch to.
+  static bool shows(NerdrTab? tab) =>
+      tab != null && tab.agents.length + tab.terminals.length > 1;
 
   @override
-  State<TabStrip> createState() => _TabStripState();
+  Size get preferredSize => const Size.fromHeight(rowHeight);
+
+  @override
+  State<PaneStrip> createState() => _PaneStripState();
 }
 
-class _TabStripState extends State<TabStrip> {
+class _PaneStripState extends State<PaneStrip> {
   final _current = GlobalKey();
-  final _currentAgent = GlobalKey();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      for (final k in [_current, _currentAgent]) {
-        if (k.currentContext case final c?) {
-          Scrollable.ensureVisible(c, alignment: 0.5);
-        }
+      if (_current.currentContext case final c?) {
+        Scrollable.ensureVisible(c, alignment: 0.5);
       }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final tabs = [for (final g in tabsByRepo(widget.folder.tabs)) ...g.tabs];
-    final here = widget.folder.tab(widget.tabId ?? '');
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _row([
-          for (final t in tabs)
+    final t = widget.tab;
+    return SizedBox(
+      height: PaneStrip.rowHeight,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        children: [
+          for (final a in t.agents)
             _Chip(
-              key: t.id == widget.tabId ? _current : null,
-              light: t.lit,
-              label: t.name,
-              selected: t.id == widget.tabId,
-              tip: t.repo.isEmpty ? t.name : '${t.repo} · ${t.name}',
-              onTap: t.id == widget.tabId ? null : () => _openTab(context, t),
+              key: a.id == widget.agentId ? _current : null,
+              lead: AgentStateIcon(a.state, size: 16, tip: ''),
+              label: a.reviewer ? '${a.label} review' : a.label,
+              selected: a.id == widget.agentId,
+              tip: '${a.label} ${agentLook(context, a.state).text}',
+              onTap: a.id == widget.agentId
+                  ? null
+                  : () => switchTo(
+                      context,
+                      AgentScreen(
+                        folder: widget.folder,
+                        agentId: a.id,
+                        tabId: t.id,
+                      ),
+                    ),
             ),
-        ]),
-        if (widget.many && here != null)
-          _row([
-            for (final a in here.agents)
-              _Chip(
-                key: a.id == widget.agentId ? _currentAgent : null,
-                light: a.state,
-                label: a.label,
-                selected: a.id == widget.agentId,
-                tip: '${a.label} ${agentLook(context, a.state).text}',
-                onTap: a.id == widget.agentId
-                    ? null
-                    : () => _openAgent(context, a.id, here.id),
+          for (final term in t.terminals)
+            _Chip(
+              key: term.id == widget.terminalId ? _current : null,
+              lead: Icon(
+                term.running ? Icons.terminal : Icons.stop_circle_outlined,
+                size: 16,
               ),
-          ]),
-      ],
+              label: term.name.isEmpty ? 'terminal' : term.name,
+              selected: term.id == widget.terminalId,
+              tip: term.command.isEmpty ? term.name : term.command,
+              onTap: term.id == widget.terminalId
+                  ? null
+                  : () => switchTo(
+                      context,
+                      AgentScreen(
+                        folder: widget.folder,
+                        terminal: term,
+                        tabId: t.id,
+                      ),
+                    ),
+            ),
+        ],
+      ),
     );
   }
-
-  Widget _row(List<Widget> chips) => SizedBox(
-    height: TabStrip.rowHeight,
-    child: ListView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      children: chips,
-    ),
-  );
-
-  void _openTab(BuildContext context, NerdrTab t) {
-    final a = agentToOpen(t);
-    if (a == null) {
-      _replace(context, TabScreen(folder: widget.folder.folder, tabId: t.id));
-    } else {
-      _openAgent(context, a.id, t.id);
-    }
-  }
-
-  void _openAgent(BuildContext context, String agentId, String tabId) =>
-      _replace(
-        context,
-        AgentScreen(
-          folder: widget.folder.folder,
-          agentId: agentId,
-          tabId: tabId,
-        ),
-      );
-
-  /// Switches in place, without an animation or a step to go back.
-  void _replace(BuildContext context, Widget screen) =>
-      Navigator.of(context).pushReplacement(
-        PageRouteBuilder<void>(
-          pageBuilder: (_, _, _) => screen,
-          transitionDuration: Duration.zero,
-          reverseTransitionDuration: Duration.zero,
-        ),
-      );
 }
 
 class _Chip extends StatelessWidget {
   const _Chip({
     super.key,
-    required this.light,
+    required this.lead,
     required this.label,
     required this.selected,
     required this.tip,
     required this.onTap,
   });
 
-  final String light, label, tip;
+  final Widget lead;
+  final String label, tip;
   final bool selected;
   final VoidCallback? onTap;
 
@@ -175,7 +179,7 @@ class _Chip extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  AgentStateIcon(light, size: 16, tip: ''),
+                  lead,
                   const SizedBox(width: 4),
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 160),
@@ -196,3 +200,142 @@ class _Chip extends StatelessWidget {
     );
   }
 }
+
+/// What needs the user elsewhere, as one light: red when an agent asks or
+/// nerdr does, green when one is done, hollow when nothing waits. The
+/// agent shown now is left out: it is in sight.
+({String light, int count}) needsYouElsewhere(
+  Iterable<FolderState> folders, {
+  String? except,
+}) {
+  var asks = 0, done = 0;
+  for (final f in folders) {
+    asks += f.questions.length;
+    for (final w in f.waiting) {
+      if (w.agent.id == except) continue;
+      if (w.agent.state == AgentStates.blocked) {
+        asks++;
+      } else {
+        done++;
+      }
+    }
+  }
+  final light = asks > 0
+      ? AgentStates.blocked
+      : done > 0
+      ? AgentStates.done
+      : AgentStates.idle;
+  return (light: light, count: asks + done);
+}
+
+/// The light of what needs the user elsewhere; tapped, the list of every
+/// worktree, by repository, to switch to one.
+class NeedsYouButton extends StatelessWidget {
+  const NeedsYouButton({
+    super.key,
+    required this.session,
+    this.tabId,
+    this.agentId,
+  });
+
+  final Session session;
+
+  /// Where the user is now.
+  final String? tabId, agentId;
+
+  @override
+  Widget build(BuildContext context) {
+    final n = needsYouElsewhere(session.folders.values, except: agentId);
+    final tip = switch (n.light) {
+      AgentStates.blocked => 'Something asks you',
+      AgentStates.done => 'Something is done',
+      _ => 'Nothing waits for you',
+    };
+    return IconButton(
+      tooltip: '$tip: every worktree',
+      onPressed: () => showWorktrees(context, session, tabId: tabId),
+      icon: Badge(
+        isLabelVisible: n.count > 0,
+        label: Text('${n.count}'),
+        backgroundColor: agentLook(context, n.light).color,
+        textColor: Colors.black,
+        child: AgentStateIcon(n.light, size: 24, tip: ''),
+      ),
+    );
+  }
+}
+
+/// Every worktree of every folder, by repository, to switch to one.
+Future<void> showWorktrees(
+  BuildContext context,
+  Session session, {
+  String? tabId,
+}) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  showDragHandle: true,
+  builder: (sheet) => DraggableScrollableSheet(
+    expand: false,
+    initialChildSize: 0.6,
+    maxChildSize: 0.95,
+    builder: (sheet, scroll) => ListenableBuilder(
+      listenable: session,
+      builder: (sheet, _) {
+        final folders = [
+          for (final f in session.folders.values)
+            if (f.running && f.state != null) f,
+        ];
+        final small = Theme.of(sheet).textTheme.labelLarge;
+        return ListView(
+          controller: scroll,
+          children: [
+            for (final f in folders) ...[
+              if (folders.length > 1)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Text(
+                    baseName(f.folder),
+                    style: Theme.of(sheet).textTheme.titleSmall,
+                  ),
+                ),
+              for (final g in tabsByRepo(f.tabs)) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Row(
+                    children: [
+                      AgentStateIcon(groupLit(g.tabs), size: 16, tip: ''),
+                      const SizedBox(width: 6),
+                      Text(
+                        g.repo.isEmpty ? 'No repository' : g.repo,
+                        style: small,
+                      ),
+                    ],
+                  ),
+                ),
+                for (final t in g.tabs)
+                  ListTile(
+                    dense: true,
+                    selected: t.id == tabId,
+                    leading: AgentStateIcon(t.lit),
+                    title: Text(t.name, overflow: TextOverflow.ellipsis),
+                    subtitle: t.status.isEmpty
+                        ? null
+                        : Text(
+                            t.status,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      if (t.id != tabId) switchToTab(context, f.folder, t);
+                    },
+                  ),
+              ],
+            ],
+            const SizedBox(height: 16),
+          ],
+        );
+      },
+    ),
+  ),
+);
