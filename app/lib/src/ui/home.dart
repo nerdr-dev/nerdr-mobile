@@ -135,8 +135,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   ..._folder(context, hub, f, many: folders.length > 1),
                 if (stopped.isNotEmpty) ...[
                   const _Section('Not running'),
-                  for (final (s, f) in stopped)
-                    _StoppedTile(s, f, many: hub.sessions.length > 1),
+                  GroupCard(
+                    children: [
+                      for (final (s, f) in stopped)
+                        _StoppedTile(s, f, many: hub.sessions.length > 1),
+                    ],
+                  ),
                 ],
               ],
             ),
@@ -161,6 +165,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final session = hub.session(f.server);
     final header = many || !f.running
         ? ListTile(
+            contentPadding: const EdgeInsets.only(left: 28, right: 12),
             title: Text(placeName(hub, f), style: text.titleMedium),
             subtitle: Text(f.running ? path : '$path\n${f.error}'),
             trailing: f.running
@@ -180,18 +185,25 @@ class _HomeScreenState extends State<HomeScreen> {
       ?header,
       if (f.questions.isNotEmpty || waiting.isNotEmpty)
         _Section('Needs you', trailing: many ? null : _FolderMenu(f)),
-      for (final q in f.questions) _QuestionCard(f, q),
-      for (final w in waiting)
-        ListTile(
-          leading: AgentStateIcon(w.agent.state),
-          title: Text(
-            w.tab.repo.isEmpty ? w.tab.name : '${w.tab.repo} · ${w.tab.name}',
-          ),
-          subtitle: Text(
-            '${w.agent.label} ${agentLook(context, w.agent.state).text}',
-          ),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => _openAgent(context, f, w.agent.id),
+      if (f.questions.isNotEmpty || waiting.isNotEmpty)
+        GroupCard(
+          children: [
+            for (final q in f.questions) _QuestionCard(f, q),
+            for (final w in waiting)
+              ListTile(
+                leading: AgentStateIcon(w.agent.state),
+                title: Text(
+                  w.tab.repo.isEmpty
+                      ? w.tab.name
+                      : '${w.tab.repo} · ${w.tab.name}',
+                ),
+                subtitle: Text(
+                  '${w.agent.label} ${agentLook(context, w.agent.state).text}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openAgent(context, f, w.agent.id),
+              ),
+          ],
         ),
       _Section(
         'Tabs',
@@ -202,7 +214,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (f.tabs.isEmpty) const _Empty('No tabs.'),
       for (final g in tabsByRepo(f.tabs)) ...[
         _RepoHeader(g.repo.isEmpty ? 'No repository' : g.repo, g.tabs),
-        for (final t in g.tabs) _TabTile(f, t),
+        GroupCard(children: [for (final t in g.tabs) _TabTile(f, t)]),
       ],
     ];
   }
@@ -251,7 +263,7 @@ class _Section extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 4, 0),
+      padding: const EdgeInsets.fromLTRB(28, 16, 16, 0),
       child: Row(
         children: [
           Expanded(
@@ -284,7 +296,7 @@ class _RepoHeader extends StatelessWidget {
     final working = tabs.where((t) => t.lit == AgentStates.working).length;
     final small = text.labelLarge;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.fromLTRB(28, 12, 28, 0),
       child: Row(
         children: [
           AgentStateIcon(groupLit(tabs), size: 16),
@@ -315,7 +327,7 @@ class _Empty extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.fromLTRB(28, 16, 28, 16),
     child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
   );
 }
@@ -334,33 +346,34 @@ class _LinkCard extends StatelessWidget {
         : server.name.trim().isEmpty
         ? '${server.user}@${server.address}'
         : '${server.label} (${server.user}@${server.address})';
-    return Card(
-      margin: const EdgeInsets.all(12),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              session.link == Link.connecting
-                  ? 'Connecting to $where…'
-                  : 'Not connected to $where',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            if (session.error case final e?
-                when session.link != Link.connecting)
-              Padding(padding: const EdgeInsets.only(top: 8), child: Text(e)),
-            if (session.link == Link.waiting || session.link == Link.off)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: session.restart,
-                  child: const Text('Try again'),
-                ),
+    return GroupCard(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                session.link == Link.connecting
+                    ? 'Connecting to $where…'
+                    : 'Not connected to $where',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-          ],
+              if (session.error case final e?
+                  when session.link != Link.connecting)
+                Padding(padding: const EdgeInsets.only(top: 8), child: Text(e)),
+              if (session.link == Link.waiting || session.link == Link.off)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: session.restart,
+                    child: const Text('Try again'),
+                  ),
+                ),
+            ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -379,41 +392,38 @@ class _QuestionCard extends StatelessWidget {
       context,
       () => hub.request(f.id, 'answer', {'question': q.id, 'yes': yes}),
     );
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            about == null
+                ? 'nerdr asks'
+                : 'nerdr asks, for ${about.agent.label} in ${about.tab.name}',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(q.text),
+          if (q.until case final until?)
             Text(
-              about == null
-                  ? 'nerdr asks'
-                  : 'nerdr asks, for ${about.agent.label} in ${about.tab.name}',
-              style: Theme.of(context).textTheme.labelMedium,
+              'No, unless answered by ${TimeOfDay.fromDateTime(until.toLocal()).format(context)}',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-            const SizedBox(height: 4),
-            Text(q.text),
-            if (q.until case final until?)
-              Text(
-                'No, unless answered by ${TimeOfDay.fromDateTime(until.toLocal()).format(context)}',
-                style: Theme.of(context).textTheme.bodySmall,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => answer(false),
+                child: const Text('No'),
               ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: () => answer(false),
-                  child: const Text('No'),
-                ),
-                FilledButton(
-                  onPressed: () => answer(true),
-                  child: const Text('Yes'),
-                ),
-              ],
-            ),
-          ],
-        ),
+              FilledButton(
+                onPressed: () => answer(true),
+                child: const Text('Yes'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
