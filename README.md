@@ -101,6 +101,7 @@ under *Advanced* in the server's settings, as in
 <p>
   <img src="docs/screenshots/settings-server.png" width="240" alt="A server's settings: host, user, port and the app's public key">
   <img src="docs/screenshots/new-tab.png" width="240" alt="Starting a new tab from the phone">
+  <img src="docs/screenshots/home-dark.png" width="240" alt="The waiting list in dark mode">
 </p>
 
 ### Several machines
