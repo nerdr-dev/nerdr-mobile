@@ -229,3 +229,91 @@ func TestWatch(t *testing.T) {
 		}
 	}
 }
+
+// stateCaller answers state with state, and anything else with {}.
+type stateCaller string
+
+func (s stateCaller) Call(op string, _ map[string]json.RawMessage) (json.RawMessage, error) {
+	if op == "state" {
+		return json.RawMessage(s), nil
+	}
+	return json.RawMessage(`{}`), nil
+}
+
+// TestMachines: a nerdr on another machine is watched as one here is,
+// apart from it even where their IDs are the same, and its messages say
+// its machine.
+func TestMachines(t *testing.T) {
+	w := &watcher{cfg: Config{Delay: 10 * time.Millisecond, Salt: "salt", Log: t.Logf},
+		out: make(chan Message, 16), folders: map[string]*folder{}, badge: -1}
+	idle := stateCaller(`{"tabs":[{"id":"t-a","name":"tab-a","agents":[{"id":"a","num":1,"kind":"claude","state":"working"}]}],"waiting":[],"questions":[]}`)
+	w.Folder(follow.Folder{Folder: "/work", Running: true}, idle)
+	w.Folder(follow.Folder{Machine: "gpu", Folder: "/src", Running: true}, idle)
+	w.Event("", "/work", json.RawMessage(agentEvent("a", "blocked")))
+	w.Event("gpu", "/src", json.RawMessage(agentEvent("a", "blocked")))
+
+	got := map[string]Message{}
+	timeout := time.After(5 * time.Second)
+	for len(got) < 2 {
+		select {
+		case m := <-w.out:
+			if m.Type == Notify {
+				got[m.Machine] = m
+			}
+		case <-timeout:
+			t.Fatalf("notified of %v only", got)
+		}
+	}
+	here, gpu := got[""], got["gpu"]
+	if here.Folder != "/work" || gpu.Folder != "/src" || here.Kind != Asks || gpu.Kind != Asks {
+		t.Errorf("messages = %+v, %+v", here, gpu)
+	}
+	if here.Key == gpu.Key {
+		t.Errorf("the same agent ID on two machines has one key, %s", here.Key)
+	}
+	w.cfg.Salt = "other"
+	w.mu.Lock()
+	w.want(w.folders["/work"], "aa", Asks, true, Message{})
+	other := w.folders["/work"].items["aa"].msg.Key
+	w.cfg.Salt = "salt"
+	w.want(w.folders["/work"], "aa", Asks, true, Message{})
+	same := w.folders["/work"].items["aa"].msg.Key
+	w.mu.Unlock()
+	if other == same {
+		t.Errorf("two connectors' keys for one folder are the same: %s", same)
+	}
+}
+
+// TestMachineGone: a machine that left [[servers]] has its notifications
+// taken away at once, and counts no more.
+func TestMachineGone(t *testing.T) {
+	w := &watcher{cfg: Config{Delay: 10 * time.Millisecond, Forget: time.Hour, Log: t.Logf},
+		out: make(chan Message, 16), folders: map[string]*folder{}, badge: -1}
+	w.Folder(follow.Folder{Machine: "gpu", Folder: "/src", Running: true},
+		stateCaller(`{"tabs":[{"id":"t-a","name":"tab-a","agents":[{"id":"a","num":1,"kind":"claude","state":"working"}]}],"waiting":["a"],"questions":[]}`))
+	w.Event("gpu", "/src", json.RawMessage(agentEvent("a", "blocked")))
+	var notified Message
+	for notified.Type != Notify {
+		select {
+		case notified = <-w.out:
+		case <-time.After(5 * time.Second):
+			t.Fatal("not notified")
+		}
+	}
+	w.Folder(follow.Folder{Machine: "gpu", Folder: "/src", Gone: true}, nil)
+	for {
+		select {
+		case m := <-w.out:
+			if m.Type == Retract && m.Key == notified.Key {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				if len(w.folders) != 0 || w.total() != 0 {
+					t.Errorf("gpu is still watched: %d folders, %d need you", len(w.folders), w.total())
+				}
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the notification was not taken away")
+		}
+	}
+}

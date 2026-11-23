@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/foundation.dart';
 
+import 'config.dart';
 import 'folder_state.dart';
 import 'protocol/client.dart';
 import 'protocol/models.dart';
@@ -19,13 +20,20 @@ class Notice {
   final bool important;
 }
 
-/// The connection to the connector, kept open while the app is in use,
-/// and what it says of each folder's nerdr.
+/// The connection to the connector of one server, kept open while the
+/// app is in use, and what it says of each folder's nerdr: those on the
+/// machine, and those of the machines it reaches through it.
 class Session extends ChangeNotifier {
-  Session(this.dial, {this.onConnected, this.retries = _retries});
+  Session(this.dial, {this.server, this.onConnected, this.retries = _retries});
 
   /// Opens the transport to the connector.
   Dialer dial;
+
+  /// The server, as the settings have it; null for a session on its own.
+  ServerConfig? server;
+
+  /// The server's ID, in the ID of each of its folders.
+  String get id => server?.id ?? '';
 
   /// Called on each new connection, as for registering for push.
   Future<void> Function(ProtocolClient client)? onConnected;
@@ -46,14 +54,14 @@ class Session extends ChangeNotifier {
   String? error;
   Welcome? welcome;
 
-  /// The folders, in the order they came.
+  /// The folders, by [FolderState.id], in the order they came.
   final folders = <String, FolderState>{};
 
   /// The folders with saved tabs where nerdr does not run, and is not
   /// among [folders]: nerdr can be started there.
   List<StoppedFolder> stopped = const [];
 
-  /// The folders nerdr is being started in.
+  /// The folders nerdr is being started in, by their path.
   final starting = <String>{};
 
   final _notices = StreamController<Notice>.broadcast();
@@ -99,6 +107,8 @@ class Session extends ChangeNotifier {
   /// Closes the connection and stops trying.
   Future<void> stop() async {
     _started = false;
+    // An attempt to connect still on its way is of the server as it was.
+    _attempt++;
     _timer?.cancel();
     _timer = null;
     final c = _client, t = _transport;
@@ -113,26 +123,43 @@ class Session extends ChangeNotifier {
   /// Closes the connection and opens it again, as after the settings
   /// changed.
   Future<void> restart() async {
-    await stop();
+    final stopped = stop();
+    // A stop or dispose while this one closes calls the restart off.
+    final mine = _attempt;
+    await stopped;
+    if (_disposed || mine != _attempt) return;
     error = null;
     _failures = 0;
     start();
   }
 
+  /// Counts the attempts to connect; one that is no longer the last, as
+  /// after [stop], must not take the session over when it gets through.
+  var _attempt = 0;
+
   Future<void> _connect() async {
     _timer?.cancel();
     _timer = null;
+    final attempt = ++_attempt;
+    bool stale() => attempt != _attempt || !_started;
     link = Link.connecting;
     notifyListeners();
     Transport? t;
+    ProtocolClient? c;
     try {
       t = await dial();
-      if (!_started) {
+      if (stale()) {
         await t.close();
         return;
       }
-      final c = ProtocolClient(t.input, t.output);
+      c = ProtocolClient(t.input, t.output);
       final w = await c.welcome.timeout(const Duration(seconds: 20));
+      if (stale()) {
+        // The transport first: closing the client waits on its output.
+        await t.close();
+        unawaited(c.close());
+        return;
+      }
       if (w.protocol != protocolVersion) {
         await c.close();
         throw StateError(
@@ -146,19 +173,24 @@ class Session extends ChangeNotifier {
       link = Link.connected;
       error = null;
       _failures = 0;
-      c.events.listen(_event);
-      unawaited(c.done.then((_) => _ended(c, t!)));
+      final client = c;
+      client.events.listen((e) {
+        if (_client == client) _event(e);
+      });
+      unawaited(client.done.then((_) => _ended(client, t!)));
       for (final f in w.folders) {
-        _folder(f);
+        _folder(null, f);
       }
       notifyListeners();
-      await _listFolders(c);
+      await _listFolders(client);
+      if (_client != client) return;
       await listStopped();
-      unawaited(onConnected?.call(c).catchError((_) {}));
+      if (_client != client) return;
+      unawaited(onConnected?.call(client).catchError((_) {}));
     } catch (e) {
       final said = t?.errors ?? '';
-      await t?.close();
-      if (!_started) return;
+      if (c == null || _client != c) await t?.close();
+      if (stale()) return;
       error = said.isNotEmpty ? said : '$e';
       _retry();
     }
@@ -187,36 +219,96 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  FolderState _folder(String folder) =>
-      folders.putIfAbsent(folder, () => FolderState(folder));
-
-  Future<void> _listFolders(ProtocolClient c) async {
-    try {
-      final list = await c.request('folders');
-      for (final j in list as List? ?? const []) {
-        if (j is Map<String, dynamic>) _setFolder(FolderInfo.fromJson(j));
-      }
-      notifyListeners();
-    } catch (_) {}
+  /// The folder here, or the nerdr of machine, as it is known.
+  FolderState _folder(String? machine, String folder) {
+    final f = folders.putIfAbsent(
+      placeId(id, machine, folder),
+      () => FolderState(folder, machine: machine, server: id),
+    );
+    // A machine's folder is known once it was reached.
+    if (folder.isNotEmpty) f.folder = folder;
+    return f;
   }
 
-  void _setFolder(FolderInfo info) {
-    final f = _folder(info.folder);
+  /// The ID of the folder here with the path folder.
+  String placeOf(String folder) => placeId(id, null, folder);
+
+  /// Takes the connector's folders as they are on a new connection. A
+  /// connector started anew knows nothing of before: a folder it does not
+  /// list, as a machine taken out of `[[servers]]` meanwhile, is gone, and
+  /// those it does are fetched afresh, for what changed while away.
+  ///
+  /// A folder event that comes while the list is on its way is newer than
+  /// the list, which the connector took before it: it wins.
+  Future<void> _listFolders(ProtocolClient c) async {
+    final evented = _listing = <String>{};
+    try {
+      final list = await c.request('folders');
+      if (_client != c) return;
+      final infos = [
+        for (final j in list as List? ?? const [])
+          if (j is Map<String, dynamic>) FolderInfo.fromJson(j),
+      ];
+      final listed = {
+        for (final i in infos) placeId(id, i.machine, i.folder),
+        for (final f in welcome?.folders ?? const <String>[])
+          placeId(id, null, f),
+      };
+      for (final place in [...folders.keys]) {
+        if (!listed.contains(place) && !evented.contains(place)) {
+          _forget(place);
+        }
+      }
+      for (final i in infos) {
+        if (!evented.contains(placeId(id, i.machine, i.folder))) {
+          _setFolder(i, fresh: true);
+        }
+      }
+      notifyListeners();
+    } catch (_) {
+    } finally {
+      if (identical(_listing, evented)) _listing = null;
+    }
+  }
+
+  /// The folders a folder event came for while `folders` was asked.
+  Set<String>? _listing;
+
+  /// Forgets the folder place; those waiting for its state are told it
+  /// will not come.
+  void _forget(String place) {
+    folders.remove(place);
+    _refetch.remove(place);
+    for (final w in _waiting.remove(place) ?? const <Completer<bool>>[]) {
+      w.complete(false);
+    }
+  }
+
+  void _setFolder(FolderInfo info, {bool fresh = false}) {
+    if (info.gone) {
+      _forget(placeId(id, info.machine, info.folder));
+      return;
+    }
+    final f = _folder(info.machine, info.folder);
     final wasRunning = f.running;
     f
       ..running = info.running
       ..nerdr = info.nerdr
-      ..error = info.error;
-    if (info.running && (!wasRunning || f.state == null)) {
-      unawaited(fetch(info.folder));
+      ..error = info.error
+      ..connectorKey = info.key ?? f.connectorKey;
+    if (info.running && (fresh || !wasRunning || f.state == null)) {
+      unawaited(fetch(f.id));
     }
   }
 
   void _event(Event ev) {
     if (ev.name == 'folder') {
       final info = FolderInfo.fromJson(ev.json);
-      _setFolder(info);
-      if (info.running) {
+      // The first event of a folder while the list is on its way stands
+      // for the list: its state is fetched afresh, as the list's would be.
+      final first = _listing?.add(placeId(id, info.machine, info.folder));
+      _setFolder(info, fresh: first ?? false);
+      if (info.running && info.machine == null) {
         stopped = [
           for (final s in stopped)
             if (s.folder != info.folder) s,
@@ -225,9 +317,11 @@ class Session extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final folder = ev.folder;
-    if (folder == null) return;
-    final f = _folder(folder);
+    final folder = ev.folder ?? '';
+    final machine = ev.machine;
+    if (folder.isEmpty && machine == null) return;
+    final f = _folder(machine, folder);
+    final place = f.id;
     if (ev.name == 'notice') {
       _notices.add(
         Notice(
@@ -238,11 +332,11 @@ class Session extends ChangeNotifier {
       );
       return;
     }
-    if (_fetching.contains(folder)) {
+    if (_fetching.contains(place)) {
       // The state on its way may not hold this yet.
-      _refetch.add(folder);
+      _refetch.add(place);
     }
-    if (!f.apply(ev)) unawaited(fetch(folder));
+    if (!f.apply(ev)) unawaited(fetch(place));
     notifyListeners();
   }
 
@@ -252,11 +346,15 @@ class Session extends ChangeNotifier {
     if (c == null) return;
     try {
       final list = await c.request('stopped');
+      // An answer of a connection no longer this session's, as of the
+      // host before it was changed, is of another machine.
+      if (_client != c) return;
       stopped = [
         for (final j in list as List? ?? const [])
           if (j is Map<String, dynamic>) StoppedFolder.fromJson(j),
       ];
     } catch (_) {
+      if (_client != c) return;
       // A connector from before `stopped`, or nerdr list failing: the
       // folders it serves can still be started.
       stopped = const [];
@@ -273,7 +371,7 @@ class Session extends ChangeNotifier {
     notifyListeners();
     try {
       await c.request('start', {'folder': folder});
-      _folder(folder);
+      _folder(null, folder);
       stopped = [
         for (final s in stopped)
           if (s.folder != folder) s,
@@ -284,47 +382,47 @@ class Session extends ChangeNotifier {
     }
   }
 
-  /// Asks for folder's state afresh; true when it came. The state it
-  /// gives is one asked for after this call: if a fetch is on its way, it
-  /// waits for the one after it.
-  Future<bool> fetch(String folder) async {
+  /// Asks for the state of the folder with the ID place afresh; true when
+  /// it came. The state it gives is one asked for after this call: if a
+  /// fetch is on its way, it waits for the one after it.
+  Future<bool> fetch(String place) async {
     final c = _client;
-    if (c == null) {
-      for (final w in _waiting.remove(folder) ?? const <Completer<bool>>[]) {
+    final f = folders[place];
+    if (c == null || f == null) {
+      for (final w in _waiting.remove(place) ?? const <Completer<bool>>[]) {
         w.complete(false);
       }
       return false;
     }
-    if (_fetching.contains(folder)) {
-      _refetch.add(folder);
+    if (_fetching.contains(place)) {
+      _refetch.add(place);
       final w = Completer<bool>();
-      (_waiting[folder] ??= []).add(w);
+      (_waiting[place] ??= []).add(w);
       return w.future;
     }
-    _fetching.add(folder);
+    _fetching.add(place);
     // Those who asked before this one began are answered by it.
-    final covered = _waiting.remove(folder) ?? const <Completer<bool>>[];
+    final covered = _waiting.remove(place) ?? const <Completer<bool>>[];
     var ok = false;
     try {
-      final s = await c.request('state', {'folder': folder});
+      final s = await c.request('state', f.params);
       if (s is Map<String, dynamic>) {
-        _folder(folder).state = NerdrState.fromJson(s);
+        f.state = NerdrState.fromJson(s);
         ok = true;
       }
     } catch (_) {
       // The folder event that follows says why.
     } finally {
-      _fetching.remove(folder);
+      _fetching.remove(place);
       notifyListeners();
     }
     for (final w in covered) {
       w.complete(ok);
     }
-    if (_refetch.remove(folder)) await fetch(folder);
+    if (_refetch.remove(place)) await fetch(place);
     return ok;
   }
 
-  /// Sends a request of nerdr's API to folder's nerdr.
   /// Reaches host:port on the machine through the connection, for a
   /// preview; fails when not connected, or over a transport that cannot.
   Future<SSHSocket> forward(String host, int port) {
@@ -338,14 +436,20 @@ class Session extends ChangeNotifier {
     return (t as Forwarding).forward(host, port);
   }
 
+  /// Sends a request of nerdr's API to the nerdr of the folder with the
+  /// ID place.
   Future<dynamic> request(
-    String folder,
+    String place,
     String op, [
     Map<String, dynamic>? params,
   ]) {
     final c = _client;
     if (c == null) return Future.error(ConnectionClosed('Not connected.'));
-    return c.request(op, {...?params, 'folder': folder});
+    final f = folders[place];
+    if (f == null) {
+      return Future.error(RequestError(op, 'There is no such folder.'));
+    }
+    return c.request(op, {...?params, ...f.params});
   }
 
   /// The folder whose notifications have key.
@@ -362,9 +466,18 @@ class Session extends ChangeNotifier {
     (n, f) => n + f.waiting.length + f.questions.length,
   );
 
+  var _disposed = false;
+
+  /// A request on its way when the server was removed still ends, after.
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   @override
   void dispose() {
     stop();
+    _disposed = true;
     _notices.close();
     super.dispose();
   }

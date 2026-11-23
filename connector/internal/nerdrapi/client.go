@@ -22,12 +22,25 @@ const maxLine = 4<<20 + 1024
 // came. For a quit that is the answer: nerdr may close before it says so.
 var ErrEnded = errors.New("the connection to nerdr ended before it answered")
 
-// Welcome is the first line of `nerdr api`.
+// Welcome is the first line of `nerdr api`. That of
+// `nerdr api --servers` has no Root, and lists the Machines.
 type Welcome struct {
-	API     int    `json:"api"`
-	Version string `json:"version"`
-	Root    string `json:"root"`
+	API      int       `json:"api"`
+	Version  string    `json:"version"`
+	Root     string    `json:"root"`
+	Error    string    `json:"error,omitempty"`
+	Machines []Machine `json:"machines,omitempty"`
+}
+
+// Machine is a machine `nerdr api --servers` reaches, as its welcome and
+// its machine events say it.
+type Machine struct {
+	Machine string `json:"machine"`
+	// Status is "connected", "connecting" or "down"; Error says why down.
+	Status  string `json:"status"`
 	Error   string `json:"error,omitempty"`
+	Version string `json:"version,omitempty"`
+	Root    string `json:"root,omitempty"`
 }
 
 // Client is a connection to the API of one folder's nerdr.

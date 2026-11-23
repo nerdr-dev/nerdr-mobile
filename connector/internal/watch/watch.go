@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
-	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
 )
 
 // Config is what to watch, and where to say it.
@@ -32,6 +31,9 @@ type Config struct {
 	Notify func(ctx context.Context, m Message)
 	// Log, if set, is told what goes wrong.
 	Log func(format string, args ...any)
+	// Salt is mixed into each Message's Key, so that two connectors'
+	// keys differ: the connector's, push.Salt.
+	Salt string
 }
 
 // The types of a Message.
@@ -58,8 +60,11 @@ type Message struct {
 	// Badge counts everything that needs you, in every folder.
 	Badge int `json:"badge"`
 
-	Folder string `json:"folder,omitempty"`
-	TabID  string `json:"tab_id,omitempty"`
+	// Machine is the nerdr's machine, when it is another one than this,
+	// and Folder where nerdr runs on it.
+	Machine string `json:"machine,omitempty"`
+	Folder  string `json:"folder,omitempty"`
+	TabID   string `json:"tab_id,omitempty"`
 	// Tab is the tab's name.
 	Tab string `json:"tab,omitempty"`
 	// AgentID, AgentNum and AgentKind are the agent, as in "2:codex".
@@ -80,10 +85,13 @@ type item struct {
 	timer      *time.Timer
 }
 
-// folder is what is known of one folder's nerdr.
+// folder is what is known of one folder's nerdr, here or on another
+// machine.
 type folder struct {
-	name   string
-	client *nerdrapi.Client
+	place   string // as follow.Place
+	machine string
+	name    string // the folder
+	client  follow.Caller
 	// synced says a state has been taken: what needed you before the
 	// first one is not news.
 	synced bool
@@ -130,25 +138,52 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 }
 
-// folder is what is known of the folder name. Called with w.mu held.
-func (w *watcher) folder(name string) *folder {
-	fo := w.folders[name]
+// folder is what is known of the nerdr of folder, on machine. Called
+// with w.mu held.
+func (w *watcher) folder(machine, name string) *folder {
+	place := follow.Place(machine, name)
+	fo := w.folders[place]
 	if fo == nil {
-		fo = &folder{name: name, items: map[string]*item{}}
-		w.folders[name] = fo
+		fo = &folder{place: place, machine: machine, items: map[string]*item{}}
+		w.folders[place] = fo
+	}
+	if name != "" {
+		fo.name = name
 	}
 	return fo
 }
 
+// where names fo in the log.
+func (fo *folder) where() string {
+	if fo.machine != "" {
+		return fo.machine + ":" + fo.name
+	}
+	return fo.name
+}
+
 // Folder takes the state anew each time a folder's nerdr is reached.
-func (w *watcher) Folder(f follow.Folder, c *nerdrapi.Client) {
+func (w *watcher) Folder(f follow.Folder, c follow.Caller) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	fo := w.folder(f.Folder)
+	fo := w.folder(f.Machine, f.Folder)
 	fo.client = c
+	if f.Gone {
+		// Followed no longer: what needed you there is taken away now.
+		w.cfg.Log("%s: %s", fo.where(), f.Error)
+		if fo.forget != nil {
+			fo.forget.Stop()
+		}
+		fo.syncing, fo.gen = false, fo.gen+1
+		for id := range fo.items {
+			w.drop(fo, id)
+		}
+		delete(w.folders, fo.place)
+		w.count()
+		return
+	}
 	if c == nil {
 		fo.syncing = false
-		w.cfg.Log("%s: %s", f.Folder, f.Error)
+		w.cfg.Log("%s: %s", fo.where(), f.Error)
 		if fo.forget == nil {
 			fo.forget = time.AfterFunc(w.cfg.Forget, func() { w.forget(fo) })
 		}
@@ -158,7 +193,7 @@ func (w *watcher) Folder(f follow.Folder, c *nerdrapi.Client) {
 		fo.forget.Stop()
 		fo.forget = nil
 	}
-	w.cfg.Log("%s: following nerdr %s", f.Folder, f.Nerdr)
+	w.cfg.Log("%s: following nerdr %s", fo.where(), f.Nerdr)
 	w.sync(fo)
 }
 
@@ -180,10 +215,10 @@ func (w *watcher) forget(fo *folder) {
 }
 
 // Event applies one of nerdr's events.
-func (w *watcher) Event(name string, line json.RawMessage) {
+func (w *watcher) Event(machine, name string, line json.RawMessage) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	fo := w.folder(name)
+	fo := w.folder(machine, name)
 	if fo.syncing {
 		fo.pending = append(fo.pending, line)
 		return
@@ -205,7 +240,7 @@ func (w *watcher) sync(fo *folder) {
 		}
 		fo.syncing = false
 		if err != nil {
-			w.cfg.Log("%s: state: %v", fo.name, err)
+			w.cfg.Log("%s: state: %v", fo.where(), err)
 		} else {
 			w.state(fo, res)
 		}
@@ -261,7 +296,7 @@ type apiEvent struct {
 func (w *watcher) state(fo *folder, res json.RawMessage) {
 	var st apiState
 	if err := json.Unmarshal(res, &st); err != nil {
-		w.cfg.Log("%s: state: %v", fo.name, err)
+		w.cfg.Log("%s: state: %v", fo.where(), err)
 		return
 	}
 	quiet := !fo.synced
@@ -332,13 +367,13 @@ func (w *watcher) agent(fo *folder, tabID, tab string, a apiAgent, quiet bool) {
 		kind = Done
 	}
 	w.want(fo, id, kind, quiet, Message{
-		Folder: fo.name, TabID: tabID, Tab: tab,
+		Machine: fo.machine, Folder: fo.name, TabID: tabID, Tab: tab,
 		AgentID: a.ID, AgentNum: a.Num, AgentKind: a.Kind,
 	})
 }
 
 func (w *watcher) question(fo *folder, q apiQuestion, quiet bool) {
-	m := Message{Folder: fo.name, QuestionID: q.ID, QuestionKind: q.Kind}
+	m := Message{Machine: fo.machine, Folder: fo.name, QuestionID: q.ID, QuestionKind: q.Kind}
 	if it := fo.items["a"+q.Agent]; it != nil {
 		m.TabID, m.Tab = it.msg.TabID, it.msg.Tab
 		m.AgentNum, m.AgentKind = it.msg.AgentNum, it.msg.AgentKind
@@ -354,7 +389,7 @@ func (w *watcher) want(fo *folder, id, kind string, quiet bool, m Message) {
 		it = &item{}
 		fo.items[id] = it
 	}
-	sum := sha256.Sum256([]byte(fo.name + "\x00" + id))
+	sum := sha256.Sum256([]byte(w.cfg.Salt + "\x00" + fo.place + "\x00" + id))
 	m.Key = hex.EncodeToString(sum[:8])
 	it.msg = m
 	if it.want == kind {

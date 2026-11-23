@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../protocol/models.dart';
+import '../hub.dart';
 import '../session.dart';
 import '../voice/dictation.dart';
 import '../voice/voice_config.dart';
@@ -39,13 +40,13 @@ const answerKeys = [
 class AgentScreen extends StatefulWidget {
   const AgentScreen({
     super.key,
-    required this.folder,
+    required this.place,
     this.agentId,
     this.terminal,
     this.tabId,
   }) : assert(agentId != null || terminal != null);
 
-  final String folder;
+  final String place;
   final String? agentId;
   final Terminal? terminal;
   final String? tabId;
@@ -59,7 +60,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   static const every = Duration(milliseconds: 1000);
   static const lines = 150;
 
-  late final Session session;
+  late final Hub hub;
   late final DictationFactory _dictation;
   final input = TextEditingController();
   final scroll = ScrollController();
@@ -80,7 +81,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final scope = AppScope.of(context);
-    session = scope.session;
+    hub = scope.hub;
     _dictation = () => dictationFor(scope.settings);
     scroll.addListener(() {
       if (!scroll.hasClients) return;
@@ -114,17 +115,19 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   /// its notification away.
   void _seen() {
     if (widget.agentId case final id?) {
-      session
-          .request(widget.folder, 'seen', {'agent': id})
-          .catchError((_) => null);
+      hub.request(widget.place, 'seen', {'agent': id}).catchError((_) => null);
     }
   }
 
   Future<void> _read() async {
-    if (_reading || !_visible || session.link != Link.connected) return;
+    if (_reading ||
+        !_visible ||
+        hub.sessionOf(widget.place)?.link != Link.connected) {
+      return;
+    }
     _reading = true;
     try {
-      final res = await session.request(widget.folder, 'read', {
+      final res = await hub.request(widget.place, 'read', {
         'target': target,
         'lines': lines,
       });
@@ -153,7 +156,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   Future<void> _type({String? text, List<String> keys = const []}) async {
     await attempt(
       context,
-      () => session.request(widget.folder, 'type', {
+      () => hub.request(widget.place, 'type', {
         'target': target,
         'text': ?text,
         if (keys.isNotEmpty) 'keys': keys,
@@ -170,7 +173,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     final ok = now
         ? await attempt(
             context,
-            () => session.request(widget.folder, 'type', {
+            () => hub.request(widget.place, 'type', {
               'target': target,
               'text': t,
               'keys': ['enter'],
@@ -178,10 +181,8 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
           )
         : await attempt(
             context,
-            () => session.request(widget.folder, 'send', {
-              'agent': target,
-              'text': t,
-            }),
+            () =>
+                hub.request(widget.place, 'send', {'agent': target, 'text': t}),
           );
     if (!mounted) return;
     setState(() => _sending = false);
@@ -201,7 +202,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   /// is a terminal.
   Future<void> _spoken(String text) async {
     if (!AppScope.of(context).settings.voice.autoSend) return;
-    final f = session.folders[widget.folder];
+    final f = hub.folders[widget.place];
     final blocked =
         widget.agentId != null &&
         f?.find(widget.agentId!)?.agent.state == AgentStates.blocked;
@@ -213,9 +214,9 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     final speech =
         AppScope.of(context).settings.voice.engine != VoiceEngine.off;
     return ListenableBuilder(
-      listenable: session,
+      listenable: hub,
       builder: (context, _) {
-        final f = session.folders[widget.folder];
+        final f = hub.folders[widget.place];
         final ta = widget.agentId == null ? null : f?.find(widget.agentId!);
         final agent = ta?.agent;
         final title = agent != null
@@ -229,7 +230,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
           appBar: AppBar(
             bottom: PaneStrip.shows(tab)
                 ? PaneStrip(
-                    folder: widget.folder,
+                    place: widget.place,
                     tab: tab!,
                     agentId: widget.agentId,
                     terminalId: widget.terminal?.id,
@@ -251,9 +252,10 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
               ],
             ),
             actions: [
-              LinkChip(session),
+              LinkChip.of(hub.sessionOf(widget.place)),
               NeedsYouButton(
-                session: session,
+                hub: hub,
+                place: widget.place,
                 tabId: tabId,
                 agentId: widget.agentId,
               ),
@@ -296,16 +298,16 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   /// the screen is shown.
   Widget _menu(BuildContext context, NerdrTab? tab) {
     TabActions actions() =>
-        TabActions(context, widget.folder, tab!, replace: true);
+        TabActions(context, widget.place, tab!, replace: true);
     return PopupMenuButton<String>(
       onSelected: (v) => switch (v) {
         'terminal' => actions().newTerminal(),
         'agent' => actions().newAgent(),
         'review' => actions().review(),
-        'preview' => pickPreview(context, widget.folder, tab!),
+        'preview' => pickPreview(context, widget.place, tab!),
         'tab' => Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => TabScreen(folder: widget.folder, tabId: tab!.id),
+            builder: (_) => TabScreen(place: widget.place, tabId: tab!.id),
           ),
         ),
         _ => setState(() => _wrap = !_wrap),
@@ -337,7 +339,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
         ),
         PopupMenuItem(
           value: 'preview',
-          enabled: tab != null,
+          enabled: tab != null && hub.canPreview(widget.place),
           child: const ListTile(
             leading: Icon(Icons.public),
             title: Text('Preview…'),

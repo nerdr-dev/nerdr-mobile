@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -274,4 +275,161 @@ func TestRelay(t *testing.T) {
 	if !limited {
 		t.Error("80 requests at once were all let through")
 	}
+}
+
+// badgeSender records the count each message gives its device.
+type badgeSender struct {
+	mu     sync.Mutex
+	badges []int
+}
+
+func (b *badgeSender) Send(_ context.Context, _ Device, m Message) error {
+	b.mu.Lock()
+	b.badges = append(b.badges, m.Badge)
+	b.mu.Unlock()
+	return nil
+}
+
+// TestBadgeAcrossConnectors: a phone two connectors notify shows what
+// needs it on both, not the count of the one that spoke last.
+func TestBadgeAcrossConnectors(t *testing.T) {
+	store, err := OpenFileStore(filepath.Join(t.TempDir(), "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &badgeSender{}
+	srv := httptest.NewServer((&Server{Store: store, Sender: sender}).Handler())
+	defer srv.Close()
+	_, a, _ := ed25519.GenerateKey(rand.Reader)
+	_, b, _ := ed25519.GenerateKey(rand.Reader)
+	call := func(k ed25519.PrivateKey, method, path, body string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", Sign(k, method, path, time.Now().Unix(), []byte(body)))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s %s: %d", method, path, resp.StatusCode)
+		}
+	}
+	// Each connector has the phone under an ID of its own, one token.
+	call(a, "PUT", "/v1/devices/da", `{"platform":"ios","token":"tok"}`)
+	call(b, "PUT", "/v1/devices/db", `{"platform":"ios","token":"tok"}`)
+	call(a, "POST", "/v1/notify", `{"devices":["da"],"message":{"type":"notify","key":"aa","kind":"asks","badge":1}}`)
+	call(b, "POST", "/v1/notify", `{"devices":["db"],"message":{"type":"badge","badge":0}}`)
+	call(b, "POST", "/v1/notify", `{"devices":["db"],"message":{"type":"notify","key":"bb","kind":"done","badge":2}}`)
+	// a's device unregistered: its count goes with it.
+	call(a, "DELETE", "/v1/devices/da", ``)
+	call(b, "POST", "/v1/notify", `{"devices":["db"],"message":{"type":"badge","badge":2}}`)
+	if want := []int{1, 1, 3, 2}; !slicesEqual(sender.badges, want) {
+		t.Errorf("badges = %v, want %v", sender.badges, want)
+	}
+}
+
+// TestBadgeNewToken: a device whose token changes leaves its old token's
+// count behind, again and again.
+func TestBadgeNewToken(t *testing.T) {
+	store, err := OpenFileStore(filepath.Join(t.TempDir(), "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Store: store, Sender: &badgeSender{}}
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	_, a, _ := ed25519.GenerateKey(rand.Reader)
+	call := signedCall(t, srv.URL)
+	for _, tok := range []string{"t1", "t2", "t3"} {
+		call(a, "PUT", "/v1/devices/d", `{"platform":"ios","token":"`+tok+`"}`)
+		call(a, "POST", "/v1/notify", `{"devices":["d"],"message":{"type":"badge","badge":4}}`)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.badges) != 1 || s.badges["t3"] == nil {
+		t.Errorf("counts kept = %v, want t3's alone", s.badges)
+	}
+}
+
+// blockingSender holds its first message until release is closed.
+type blockingSender struct {
+	badgeSender
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (b *blockingSender) Send(ctx context.Context, d Device, m Message) error {
+	first := false
+	b.once.Do(func() { first = true })
+	if first {
+		close(b.entered)
+		<-b.release
+	}
+	return b.badgeSender.Send(ctx, d, m)
+}
+
+// TestBadgeInOrder: two counts for one phone go in the order they were
+// worked out, even when the first is slow to send.
+func TestBadgeInOrder(t *testing.T) {
+	store, err := OpenFileStore(filepath.Join(t.TempDir(), "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &blockingSender{entered: make(chan struct{}), release: make(chan struct{})}
+	srv := httptest.NewServer((&Server{Store: store, Sender: sender}).Handler())
+	defer srv.Close()
+	_, a, _ := ed25519.GenerateKey(rand.Reader)
+	_, b, _ := ed25519.GenerateKey(rand.Reader)
+	call := signedCall(t, srv.URL)
+	call(a, "PUT", "/v1/devices/da", `{"platform":"ios","token":"tok"}`)
+	call(b, "PUT", "/v1/devices/db", `{"platform":"ios","token":"tok"}`)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		call(a, "POST", "/v1/notify", `{"devices":["da"],"message":{"type":"badge","badge":1}}`)
+	}()
+	<-sender.entered
+	go func() {
+		defer wg.Done()
+		call(b, "POST", "/v1/notify", `{"devices":["db"],"message":{"type":"badge","badge":1}}`)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(sender.release)
+	wg.Wait()
+	if want := []int{1, 2}; !slicesEqual(sender.badges, want) {
+		t.Errorf("badges = %v, want %v", sender.badges, want)
+	}
+}
+
+// signedCall is a request to the relay at url, signed with k, that must
+// be answered 200.
+func signedCall(t *testing.T, url string) func(k ed25519.PrivateKey, method, path, body string) {
+	return func(k ed25519.PrivateKey, method, path, body string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, url+path, strings.NewReader(body))
+		req.Header.Set("Authorization", Sign(k, method, path, time.Now().Unix(), []byte(body)))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Errorf("%s %s: %d", method, path, resp.StatusCode)
+		}
+	}
+}
+
+func slicesEqual(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

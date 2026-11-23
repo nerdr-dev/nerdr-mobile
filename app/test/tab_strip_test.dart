@@ -15,8 +15,8 @@ NerdrTab _login({List<Terminal> terminals = const []}) => NerdrTab(
   branches: [Branch(repo: 'web', branch: 'fix-login')],
 );
 
-FolderState _folder({List<String> waiting = const []}) =>
-    FolderState('/home/me/develop')
+FolderState _folder({List<String> waiting = const [], String? id}) =>
+    FolderState('/home/me/develop', id: id)
       ..state = NerdrState(
         root: '/home/me/develop',
         tabs: [
@@ -45,7 +45,7 @@ void main() {
         home: Scaffold(
           appBar: AppBar(
             title: const Text('x'),
-            bottom: PaneStrip(folder: '/w', tab: tab, agentId: 'a1'),
+            bottom: PaneStrip(place: '/w', tab: tab, agentId: 'a1'),
           ),
         ),
       ),
@@ -81,5 +81,9 @@ void main() {
       light: AgentStates.done,
       count: 1,
     ));
+    // The same agent ID in another folder, as on another server, is
+    // another agent, and needs you.
+    final there = _folder(waiting: ['a2'], id: 'there');
+    expect(needsYouElsewhere([f, there], place: f.id, except: 'a2').count, 2);
   });
 }

@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,10 +85,26 @@ func TestRelay(t *testing.T) {
 	}
 	m := watch.Message{Type: watch.Notify, Key: "ab12", Kind: watch.Question, Badge: 1, Folder: "/home/someone/develop",
 		Tab: "fix-login", QuestionID: json.RawMessage(`4`), QuestionKind: "plugin_run"}
-	const wire = `"message":{"type":"notify","key":"ab12","kind":"question","badge":1,"tab":"fix-login","question_kind":"plugin_run","folder":"` +
-		"45df91662c71c6aa" + `","question_id":"4"}}`
-	if FolderKey(m.Folder) != "45df91662c71c6aa" {
-		t.Errorf("FolderKey = %s", FolderKey(m.Folder))
+	// The folder goes as its key, salted with the connector's own: as
+	// serve tells the app, from the same folder of files.
+	if FolderKey("", m.Folder) != "45df91662c71c6aa" {
+		t.Errorf("FolderKey unsalted = %s", FolderKey("", m.Folder))
+	}
+	s, err := Salt(devices.Dir)
+	if err != nil || s != salt(r.key) || len(s) != 16 {
+		t.Fatalf("Salt = %q, %v; want the relay's %q", s, err, salt(r.key))
+	}
+	key := FolderKey(s, m.Folder)
+	if key == FolderKey("", m.Folder) || key == FolderKey(s, "/home/someone/other") {
+		t.Errorf("FolderKey salted = %s, not its own", key)
+	}
+	wire := `"message":{"type":"notify","key":"ab12","kind":"question","badge":1,"tab":"fix-login","question_kind":"plugin_run","folder":"` +
+		key + `","question_id":"4"}}`
+
+	// A nerdr on another machine is named by the machine, which is not
+	// sent.
+	if FolderKey(s, "\x00gpu") == key {
+		t.Error("a machine has the key of a folder")
 	}
 
 	// With no device, the relay is left alone.
@@ -129,8 +147,55 @@ func TestRelay(t *testing.T) {
 		`PUT /v1/devices/phone {"platform":"android","token":"tok-b"}`,
 		`POST /v1/notify {"devices":["phone"],`+wire)
 
+	// Turned off, a device is taken from the relay, which forgets this
+	// connector's count for it; on again, it is registered anew.
+	_ = devices.Set("phone", false)
+	r.Send(ctx, m)
+	check("off", `DELETE /v1/devices/phone`)
+	r.Send(ctx, m)
+	check("still off")
+	_ = devices.Set("phone", true)
+	r.Send(ctx, m)
+	check("on again",
+		`PUT /v1/devices/phone {"platform":"android","token":"tok-b"}`,
+		`POST /v1/notify {"devices":["phone"],`+wire)
+
 	// A device unregistered is taken from the relay.
 	_ = devices.Unregister("phone")
 	r.Send(ctx, m)
 	check("unregistered", `DELETE /v1/devices/phone`)
+}
+
+// TestKeyAtOnce: serve and watch starting at once with no key both end up
+// with the one key, so that their folder keys are the same.
+func TestKeyAtOnce(t *testing.T) {
+	for range 20 {
+		dir := t.TempDir()
+		salts := make([]string, 8)
+		var wg sync.WaitGroup
+		for i := range salts {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				s, err := Salt(dir)
+				if err != nil {
+					t.Error(err)
+				}
+				salts[i] = s
+			}()
+		}
+		wg.Wait()
+		for _, s := range salts {
+			if s != salts[0] {
+				t.Fatalf("salts differ: %v", salts)
+			}
+		}
+		if again, _ := Salt(dir); again != salts[0] {
+			t.Fatalf("the key was not kept: %s, then %s", salts[0], again)
+		}
+		files, _ := os.ReadDir(dir)
+		if len(files) != 1 {
+			t.Fatalf("left in the folder: %v", files)
+		}
+	}
 }

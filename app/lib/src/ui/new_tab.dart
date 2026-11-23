@@ -6,9 +6,9 @@ import 'common.dart';
 
 /// Makes a tab on a new branch, with an agent started on a task.
 class NewTabScreen extends StatefulWidget {
-  const NewTabScreen({super.key, required this.folder});
+  const NewTabScreen({super.key, required this.place});
 
-  final String folder;
+  final String place;
 
   @override
   State<NewTabScreen> createState() => _NewTabScreenState();
@@ -32,8 +32,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
 
   Future<void> _load() async {
     try {
-      final res = await AppScope.of(context).session
-          .request(widget.folder, 'repos');
+      final res = await AppScope.of(context).hub.request(widget.place, 'repos');
       if (!mounted) return;
       setState(() {
         repos = NerdrState.reposFromJson(res);
@@ -53,14 +52,14 @@ class _NewTabScreenState extends State<NewTabScreen> {
   }
 
   Future<void> _make() async {
-    final session = AppScope.of(context).session;
+    final session = AppScope.of(context).hub;
     if (chosen.isEmpty || branch.text.trim().isEmpty) {
       showError(context, 'Choose a repository, and name the branch.');
       return;
     }
     setState(() => busy = true);
     try {
-      final res = await session.request(widget.folder, 'new_tab', {
+      final res = await session.request(widget.place, 'new_tab', {
         'repos': chosen.toList(),
         'branch': branch.text.trim(),
         if (agent != null) 'agent': agent,
@@ -84,7 +83,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final f = AppScope.of(context).session.folders[widget.folder];
+    final f = AppScope.of(context).hub.folders[widget.place];
     final agents = f?.state?.agents ?? const <String>[];
     return Scaffold(
       appBar: AppBar(title: const Text('New tab')),

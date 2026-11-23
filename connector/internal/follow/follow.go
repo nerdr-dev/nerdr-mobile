@@ -1,6 +1,10 @@
 // Package follow keeps a connection to the nerdr of each folder: it
 // subscribes, tries again when there is none, and hands on nerdr's events.
 // Both `serve` and `watch` are built on it.
+//
+// With Servers set it also follows the other machines nerdr's config
+// names in [[servers]], through `nerdr api --servers` (see servers.go):
+// each is one nerdr more, named by its machine.
 package follow
 
 import (
@@ -26,25 +30,53 @@ type Config struct {
 	Dial func(ctx context.Context, folder string) (*nerdrapi.Client, error)
 	// Retry is how long to wait before trying a folder again.
 	Retry time.Duration
+	// Servers, if set, connects to `nerdr api --servers`, and the
+	// machines it reaches besides this one are followed too.
+	Servers func(ctx context.Context) (*nerdrapi.Client, error)
 }
 
-// Folder is a folder and whether its nerdr is reached.
+// Folder is a folder and whether its nerdr is reached. One on another
+// machine has Machine, the machine's name in nerdr's [[servers]], and is
+// named by that alone: Folder is where nerdr runs there, "" until it
+// was first reached.
 type Folder struct {
+	Machine string `json:"machine,omitempty"`
 	Folder  string `json:"folder"`
 	Running bool   `json:"running"`
 	// Nerdr is nerdr's version there; Error why it is not reached.
 	Nerdr string `json:"nerdr,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Gone says a machine is followed no longer: it left [[servers]].
+	Gone bool `json:"gone,omitempty"`
 }
 
-// Handler is told what happens. The calls for one folder come in order,
-// from one goroutine; those for different folders can come at once.
+// Place names the nerdr of f among all those followed.
+func (f Folder) Place() string { return Place(f.Machine, f.Folder) }
+
+// Place names a nerdr among all those followed: a folder here by its
+// path, one on another machine by the machine.
+func Place(machine, folder string) string {
+	if machine != "" {
+		return "\x00" + machine
+	}
+	return folder
+}
+
+// Caller sends requests to one nerdr's API.
+type Caller interface {
+	// Call sends op with params, and is nerdr's result or its refusal.
+	Call(op string, params map[string]json.RawMessage) (json.RawMessage, error)
+}
+
+// Handler is told what happens. The calls for one nerdr come in order,
+// from one goroutine; those for different ones can come at once.
 type Handler interface {
-	// Folder is called when a folder's nerdr was reached, with its
-	// connection, or no longer is, with nil.
-	Folder(f Folder, c *nerdrapi.Client)
-	// Event is one of nerdr's events, the line as nerdr sent it.
-	Event(folder string, line json.RawMessage)
+	// Folder is called when a nerdr was reached, with its connection,
+	// or no longer is, with nil.
+	Folder(f Folder, c Caller)
+	// Event is one of nerdr's events, the line as nerdr sent it; machine
+	// is "" for this machine.
+	Event(machine, folder string, line json.RawMessage)
 }
 
 // Follower follows the folders of its Config.
@@ -57,6 +89,8 @@ type Follower struct {
 	order   []string        // the folders, as they came
 	folders map[string]*Folder
 	clients map[string]*nerdrapi.Client
+
+	servers *servers // nil without Config.Servers
 }
 
 // New makes a follower; Start sets it going.
@@ -67,6 +101,9 @@ func New(cfg Config, h Handler) *Follower {
 	fo := &Follower{cfg: cfg, h: h, folders: map[string]*Folder{}, clients: map[string]*nerdrapi.Client{}}
 	for _, f := range cfg.Folders {
 		fo.add(f)
+	}
+	if cfg.Servers != nil {
+		fo.servers = newServers(cfg, h)
 	}
 	return fo
 }
@@ -108,6 +145,9 @@ func (fo *Follower) Start(ctx context.Context) {
 	}
 	if fo.cfg.Discover != nil {
 		go fo.discover(ctx)
+	}
+	if fo.servers != nil {
+		go fo.servers.run(ctx)
 	}
 }
 
@@ -169,7 +209,7 @@ func (fo *Follower) follow(ctx context.Context, folder string) {
 		} else {
 			fo.set(Folder{Folder: folder, Running: true, Nerdr: c.Welcome.Version}, c)
 			for ev := range c.Events() {
-				fo.h.Event(folder, ev)
+				fo.h.Event("", folder, ev)
 			}
 			c.Close()
 			fo.set(Folder{Folder: folder, Error: "the connection to nerdr ended"}, nil)
@@ -193,24 +233,38 @@ func (fo *Follower) set(f Folder, c *nerdrapi.Client) {
 	}
 	fo.mu.Unlock()
 	if changed {
-		fo.h.Folder(f, c)
+		if c == nil {
+			fo.h.Folder(f, nil) // not a nil *Client in a Caller
+		} else {
+			fo.h.Folder(f, c)
+		}
 	}
 }
 
-// List is every folder and how it is, in the order they came.
+// List is every folder and how it is, in the order they came, and then
+// the other machines.
 func (fo *Follower) List() []Folder {
 	fo.mu.Lock()
-	defer fo.mu.Unlock()
 	out := []Folder{}
 	for _, f := range fo.order {
 		out = append(out, *fo.folders[f])
 	}
+	fo.mu.Unlock()
+	if fo.servers != nil {
+		out = append(out, fo.servers.list()...)
+	}
 	return out
 }
 
-// Client is the connection to folder's nerdr; "" is the folder when
-// there is only one.
-func (fo *Follower) Client(folder string) (*nerdrapi.Client, error) {
+// Client is the connection to the nerdr of folder here, or of machine;
+// "" is the folder when there is only one here.
+func (fo *Follower) Client(machine, folder string) (Caller, error) {
+	if machine != "" {
+		if fo.servers == nil {
+			return nil, fmt.Errorf("the connector reaches no other machine, so not %q: start it with --servers", machine)
+		}
+		return fo.servers.client(machine)
+	}
 	fo.mu.Lock()
 	defer fo.mu.Unlock()
 	if folder == "" && len(fo.order) == 1 {

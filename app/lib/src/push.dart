@@ -172,25 +172,63 @@ class Push {
     }
   }
 
-  /// Registers the device with the connector, as on each connection, so a
-  /// new token replaces the old.
-  Future<void> register(ProtocolClient c) async {
+  /// Registrations on their way, by server ID, one after another.
+  final _pending = <String, Future<void>>{};
+
+  /// The servers this device is being unregistered from: no new
+  /// registration is begun with them until [release].
+  final _held = <String>{};
+
+  /// Registers the device with the connector of the server with the ID
+  /// server, as on each connection, so a new token replaces the old. Each
+  /// connector gives the device an ID of its own.
+  Future<void> register(String server, ProtocolClient c) {
+    final f = (_pending[server] ?? Future<void>.value())
+        .catchError((_) {})
+        .then((_) => _register(server, c));
+    _pending[server] = f;
+    f.whenComplete(() {
+      if (_pending[server] == f) _pending.remove(server);
+    }).ignore();
+    return f;
+  }
+
+  /// Stops registering with server, and waits for a registration on its
+  /// way, so that the device's ID there is known and kept, to unregister
+  /// it. [release] lets registrations go on.
+  Future<void> hold(String server) async {
+    _held.add(server);
+    try {
+      await _pending[server];
+    } catch (_) {}
+  }
+
+  void release(String server) => _held.remove(server);
+
+  Future<void> _register(String server, ProtocolClient c) async {
     final t = token;
-    if (!available || t == null) return;
+    if (!available || t == null || _held.contains(server)) return;
     final res = await c.request('push_register', {
       'platform': Platform.isIOS ? 'ios' : 'android',
       'token': t,
       'name': settings.deviceName,
-      'device': ?settings.pushDevice,
+      'device': ?settings.pushDevice(server),
     });
     if (res is Map && res['device'] is String) {
-      await settings.setPushDevice(res['device'] as String);
+      await settings.setPushDevice(server, res['device'] as String);
+      _registered.add(server);
     }
   }
 
-  /// Turns this device's notifications on or off at the connector.
-  Future<void> set(ProtocolClient c, bool on) async {
-    final d = settings.pushDevice;
+  final _registered = StreamController<String>.broadcast();
+
+  /// The ID of each server whose connector has just registered this
+  /// device.
+  Stream<String> get registered => _registered.stream;
+
+  /// Turns this device's notifications on or off at server's connector.
+  Future<void> set(String server, ProtocolClient c, bool on) async {
+    final d = settings.pushDevice(server);
     if (d == null) return;
     await c.request('push_set', {'device': d, 'on': on});
   }

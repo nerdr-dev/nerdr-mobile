@@ -15,24 +15,42 @@ List<String> _strings(Object? v) => [
 int _int(Object? v) => (v as num?)?.toInt() ?? 0;
 
 /// A folder the connector serves, and whether nerdr is reached there.
+/// One on another machine, reached through `nerdr api --servers`, has
+/// [machine], and is named by it.
 class FolderInfo {
   FolderInfo({
     required this.folder,
     required this.running,
+    this.machine,
     this.nerdr = '',
     this.error = '',
+    this.key,
+    this.gone = false,
   });
 
   final String folder;
+  final String? machine;
   final bool running;
   final String nerdr;
   final String error;
 
+  /// What notifications name it by; null from an older connector.
+  final String? key;
+
+  /// A machine the connector follows no longer: it left `[[servers]]`.
+  final bool gone;
+
   factory FolderInfo.fromJson(Map<String, dynamic> j) => FolderInfo(
     folder: j['folder'] as String? ?? '',
+    machine: switch (j['machine']) {
+      final String m when m.isNotEmpty && m != 'local' => m,
+      _ => null,
+    },
     running: j['running'] as bool? ?? false,
     nerdr: j['nerdr'] as String? ?? '',
     error: j['error'] as String? ?? '',
+    key: j['key'] as String?,
+    gone: j['gone'] as bool? ?? false,
   );
 }
 

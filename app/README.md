@@ -34,7 +34,26 @@ flutter run
    machine.
 4. The first time it connects, the app remembers the machine's host key,
    and from then on refuses to connect if it changes. It can be forgotten
-   in the settings.
+   in the server's settings.
+
+### Several machines
+
+The app connects to every server in its settings at once, and shows
+their folders together: *Add a server* in the settings, and do steps 1–3
+on that machine too. The app has one SSH key for all of them. Each server
+has a connection, a host key and, for notifications, a device of its own.
+
+A machine the phone cannot reach can be reached through one it can, as
+nerdr's window there reaches the machines in its config's `[[servers]]`.
+Under Advanced in that server's settings, say the folder nerdr runs in
+there, in *Through nerdr in*. The app then runs
+`nerdr-mobile serve --servers FOLDER`, and the connector shows each of
+those machines, through `nerdr api --servers`
+([nerdr's docs](https://nerdr.app/api/servers/)), as a folder of that
+server, named by the machine. Such a machine needs only nerdr, not
+nerdr-mobile, but it must take the first machine's SSH key without a
+password; its folder is the one `[[servers]]` names; and there is no
+preview or starting nerdr there from the app.
 
 In the Android emulator, the machine the emulator runs on is `10.0.2.2`.
 
@@ -73,13 +92,15 @@ In the Android emulator, the machine the emulator runs on is `10.0.2.2`.
 - Waking a tab whose agents were put to sleep, making a new tab, and
   quitting nerdr in a folder, which the app asks about first: it cannot
   start nerdr again.
-- More than one folder, as the connector finds them.
+- More than one folder, as the connector finds them, and more than one
+  server (see [Several machines](#several-machines)).
 - It connects again when the connection drops, and at once when the app
   comes back to the front.
 
 The code: `lib/src/protocol/` is the protocol's client and nerdr's types,
 `folder_state.dart` follows a folder's state with its events,
-`session.dart` keeps the connection, `transport.dart` is SSH,
+`session.dart` keeps the connection to a server, `hub.dart` those to
+all of them, `transport.dart` is SSH,
 `push.dart` the notifications, `voice/` speech, and `ui/` the screens.
 
 ## Speech and privacy

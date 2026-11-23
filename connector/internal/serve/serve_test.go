@@ -21,8 +21,12 @@ import (
 
 // TestMain runs the test binary as a stand-in for `nerdr api` when asked.
 func TestMain(m *testing.M) {
-	if os.Getenv("FAKE_NERDR_API") == "1" {
+	switch os.Getenv("FAKE_NERDR_API") {
+	case "1":
 		fakeNerdr()
+		os.Exit(0)
+	case "servers":
+		fakeServers()
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -48,6 +52,188 @@ func fakeNerdr() {
 		default:
 			fmt.Printf(`{"id":%s,"error":"there is no op %s"}`+"\n", req.ID, req.Op)
 		}
+	}
+}
+
+// fakeServers is `nerdr api --servers`: this machine, gpu reached, box
+// down.
+func fakeServers() {
+	fmt.Println(`{"api":1,"version":"v0.0.0-fake","machines":[` +
+		`{"machine":"local","status":"connected","api":1,"version":"v0.0.0-fake","root":"/work"},` +
+		`{"machine":"gpu","status":"connecting"},` +
+		`{"machine":"box","status":"down","error":"Permission denied (publickey)."}]}`)
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID      json.RawMessage `json:"id"`
+			Op      string          `json:"op"`
+			Machine string          `json:"machine"`
+		}
+		_ = json.Unmarshal(sc.Bytes(), &req)
+		switch {
+		case req.Op == "subscribe":
+			fmt.Printf(`{"id":%s,"result":{}}`+"\n", req.ID)
+			fmt.Println(`{"event":"machine","machine":"local","status":"connected","root":"/work","state":{}}`)
+			fmt.Println(`{"event":"machine","machine":"gpu","status":"connected","api":1,"version":"v9","root":"/src","state":{"root":"/src"}}`)
+			fmt.Println(`{"event":"machine","machine":"box","status":"down","error":"Permission denied (publickey)."}`)
+			fmt.Println(`{"event":"notice","machine":"local","text":"local, twice"}`)
+			fmt.Println(`{"event":"notice","machine":"gpu","text":"from gpu"}`)
+		case req.Machine == "":
+			fmt.Printf(`{"id":%s,"error":"say which machine"}`+"\n", req.ID)
+		case req.Op == "state":
+			fmt.Printf(`{"id":%s,"machine":%q,"result":{"root":"/src","tabs":[]}}`+"\n", req.ID, req.Machine)
+		case req.Op == "quit":
+			fmt.Printf(`{"id":%s,"machine":%q,"result":{}}`+"\n", req.ID, req.Machine)
+			fmt.Printf(`{"event":"machine","machine":%q,"status":"down","error":"the connection was lost"}`+"\n", req.Machine)
+		default:
+			fmt.Printf(`{"id":%s,"machine":%q,"error":"there is no op %s"}`+"\n", req.ID, req.Machine, req.Op)
+		}
+	}
+}
+
+// TestServers: the machines behind nerdr api --servers are nerdrs more,
+// each named by its machine, beside the folders here.
+func TestServers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	fake := func(mode string) func(ctx context.Context) (*nerdrapi.Client, error) {
+		return func(ctx context.Context) (*nerdrapi.Client, error) {
+			cmd := exec.CommandContext(ctx, os.Args[0])
+			cmd.Env = append(os.Environ(), "FAKE_NERDR_API="+mode)
+			return nerdrapi.Start(cmd)
+		}
+	}
+	cfg := Config{
+		Version: "test",
+		Salt:    "salt",
+		Config: follow.Config{
+			Folders: []string{"/work"},
+			Retry:   time.Hour, // gpu is not reached again within the test
+			Dial:    func(ctx context.Context, _ string) (*nerdrapi.Client, error) { return fake("1")(ctx) },
+			Servers: fake("servers"),
+		},
+	}
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	outR, outW := io.Pipe()
+	go func() { _ = Run(ctx, cfg, inR, outW); outW.Close() }()
+	lines := make(chan map[string]any, 64)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			var m map[string]any
+			if json.Unmarshal(sc.Bytes(), &m) == nil {
+				lines <- m
+			}
+		}
+		close(lines)
+	}()
+	next := func(what string, want func(m map[string]any) bool) map[string]any {
+		t.Helper()
+		for {
+			select {
+			case m, ok := <-lines:
+				if !ok {
+					t.Fatalf("the connector ended before %s", what)
+				}
+				if m["text"] == "local, twice" {
+					t.Errorf("this machine's event came through --servers too: %v", m)
+				}
+				if want(m) {
+					return m
+				}
+			case <-ctx.Done():
+				t.Fatalf("no %s", what)
+			}
+		}
+	}
+	answer := func(id float64) func(m map[string]any) bool {
+		return func(m map[string]any) bool { return m["id"] == id }
+	}
+	send := func(s string) {
+		t.Helper()
+		if _, err := io.WriteString(inW, s+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// /work and gpu are reached, and gpu's event comes, in any order.
+	var gpu, work, ev map[string]any
+	for gpu == nil || work == nil || ev == nil {
+		m := next("/work and gpu reached", func(m map[string]any) bool {
+			return m["event"] == "folder" && m["running"] == true ||
+				m["event"] == "notice" && m["machine"] == "gpu"
+		})
+		switch {
+		case m["event"] == "notice":
+			ev = m
+		case m["machine"] == "gpu":
+			gpu = m
+		case m["folder"] == "/work":
+			work = m
+		}
+	}
+	if gpu["folder"] != "/src" || gpu["nerdr"] != "v9" || gpu["key"] != push.FolderKey("salt", "\x00gpu") {
+		t.Errorf("gpu = %v", gpu)
+	}
+	if ev["folder"] != "/src" || ev["text"] != "from gpu" {
+		t.Errorf("gpu's event = %v", ev)
+	}
+
+	send(`{"id":1,"op":"state","machine":"gpu"}`)
+	if a := next("gpu's state", answer(1)); a["result"].(map[string]any)["root"] != "/src" {
+		t.Errorf("gpu's state = %v", a)
+	}
+	send(`{"id":2,"op":"state","machine":"box"}`)
+	if a := next("box's state", answer(2)); a["error"] == nil {
+		t.Errorf("box, down, was asked: %v", a)
+	}
+	send(`{"id":3,"op":"ports","machine":"gpu"}`)
+	if a := next("gpu's ports", answer(3)); a["error"] == nil {
+		t.Errorf("ports of another machine = %v", a)
+	}
+	send(`{"id":4,"op":"state","machine":"local","folder":"/work"}`)
+	if a := next("local's state", answer(4)); a["result"].(map[string]any)["root"] != "/work" {
+		t.Errorf("local's state = %v", a)
+	}
+	send(`{"id":5,"op":"folders"}`)
+	a := next("folders", answer(5))
+	l, _ := a["result"].([]any)
+	got := map[string]map[string]any{}
+	for _, f := range l {
+		f := f.(map[string]any)
+		name, _ := f["machine"].(string)
+		got[name] = f
+	}
+	if len(l) != 3 || got[""]["folder"] != "/work" || got[""]["key"] != push.FolderKey("salt", "/work") ||
+		got["gpu"]["running"] != true || got["box"]["running"] != false || got["box"]["error"] != "Permission denied (publickey)." {
+		t.Errorf("folders = %v", l)
+	}
+
+	// quit, on gpu: gpu goes down; /work is left alone.
+	// The answer and the event are written apart, in either order.
+	send(`{"id":6,"op":"quit","machine":"gpu"}`)
+	var quit, down map[string]any
+	for quit == nil || down == nil {
+		m := next("quit and gpu down", func(m map[string]any) bool {
+			return m["id"] == float64(6) ||
+				m["event"] == "folder" && m["machine"] == "gpu" && m["running"] == false
+		})
+		if m["id"] != nil {
+			quit = m
+		} else {
+			down = m
+		}
+	}
+	if quit["error"] != nil {
+		t.Errorf("quit = %v", quit)
+	}
+	if down["folder"] != "/src" {
+		t.Errorf("gpu down = %v, want where it was", down)
+	}
+	send(`{"id":7,"op":"state","folder":"/work"}`)
+	if a := next("/work's state", answer(7)); a["error"] != nil {
+		t.Errorf("/work after gpu quit = %v", a)
 	}
 }
 
