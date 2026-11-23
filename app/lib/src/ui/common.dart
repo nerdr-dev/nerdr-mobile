@@ -176,3 +176,46 @@ class LinkChip extends StatelessWidget {
     );
   }
 }
+
+/// Rows grouped in one rounded frame, a little lighter than the page, with
+/// a thin line between them from the text on: the inset grouped list.
+class GroupCard extends StatelessWidget {
+  const GroupCard({super.key, required this.children, this.indent = 56});
+
+  final List<Widget> children;
+
+  /// Where the line between two rows starts; past a ListTile's leading.
+  final double indent;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      child: Material(
+        color: cs.surfaceContainer,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, c) in children.indexed) ...[
+                if (i > 0)
+                  Divider(
+                    height: 1,
+                    thickness: 0.5,
+                    indent: indent,
+                    endIndent: 16,
+                    color: cs.outlineVariant,
+                  ),
+                c,
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
