@@ -18,7 +18,7 @@ flutter run
 ## Setting it up
 
 1. On the machine nerdr runs on, put `nerdr-mobile` (see
-   [the connector](../README.md#try-the-connector)) in PATH or in one of
+   [installing the connector](../README.md#1-install-the-connector-where-nerdr-runs)) in PATH or in one of
    `~/.local/bin`, `~/bin`, `~/go/bin`, `/usr/local/bin` and
    `/opt/homebrew/bin`. SSH runs commands without your login shell's PATH,
    so the app looks in those itself, and says so if it is in none. If it

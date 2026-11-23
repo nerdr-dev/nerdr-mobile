@@ -3,6 +3,7 @@
 //
 //	nerdr-mobile serve [--nerdr PATH] [--servers FOLDER] [FOLDER...]
 //	nerdr-mobile watch [--nerdr PATH] [--servers FOLDER] [--relay URL] [--delay 5s] [FOLDER...]
+//	nerdr-mobile version
 //
 // With no FOLDER, every folder nerdr runs in is followed, as they come.
 //
@@ -43,9 +44,14 @@ import (
 var version = "dev"
 
 const usage = `usage: nerdr-mobile serve [--nerdr PATH] [--servers FOLDER] [FOLDER...]
-       nerdr-mobile watch [--nerdr PATH] [--servers FOLDER] [--relay URL] [--delay 5s] [FOLDER...]`
+       nerdr-mobile watch [--nerdr PATH] [--servers FOLDER] [--relay URL] [--delay 5s] [FOLDER...]
+       nerdr-mobile version`
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
+		fmt.Println("nerdr-mobile", version)
+		return
+	}
 	if len(os.Args) < 2 || (os.Args[1] != "serve" && os.Args[1] != "watch") {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

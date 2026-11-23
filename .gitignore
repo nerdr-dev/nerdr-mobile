@@ -2,3 +2,5 @@
 /relay/nerdr-relay
 /bin/
 .DS_Store
+/dist/
+/dist-apk/
