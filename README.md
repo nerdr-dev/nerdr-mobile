@@ -1,132 +1,167 @@
 # nerdr-mobile
 
-A mobile app for [nerdr](https://github.com/nerdr-dev/nerdr): see which
-agents wait for you, read what they ask, answer, and start new work from
-your phone.
+[![CI](https://github.com/nerdr-dev/nerdr-mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/nerdr-dev/nerdr-mobile/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
 
-Early work. The connector runs, the relay as a push gateway, and the app
-on Android; none is tried against a real nerdr or Firebase yet.
+**[nerdr](https://github.com/nerdr-dev/nerdr) on your phone: see which
+agents wait for you, read what they ask, answer them, and start new work,
+away from your desk.**
 
-## Parts
+nerdr-mobile is a companion to nerdr, not a tool of its own. It needs
+nerdr running on a machine you can reach over SSH: the app shows the
+tabs, agents and questions of that nerdr, and nothing works without it.
+If you do not use nerdr yet, [start there](https://nerdr.app/start/install/).
 
-| Folder | What | State |
-|---|---|---|
-| `connector/` | Runs on the machine nerdr runs on. Talks to nerdr through `nerdr api`, and to the app in [the app's protocol](docs/protocol.md). Go | Passes requests and events for one or more folders; watches for what needs you and tells the relay |
-| `app/` | The app, for Android and iOS. Flutter | The waiting list, tabs, an agent's screen, answering, new tabs; push without Firebase set up. Android only built; see [app/](app/README.md) |
-| `relay/` | A server for sign-in, push and passing lines between apps and connectors, so several people can work together. Go | The push gateway only; never tried against Firebase itself |
-| `docs/` | The protocol the parts share | Draft |
+<p>
+  <img src="docs/screenshots/home.png" width="240" alt="The waiting list: the agents that ask and those that are done, across folders and tabs">
+  <img src="docs/screenshots/agent.png" width="240" alt="An agent's screen, with its question and the keys to answer with">
+  <img src="docs/screenshots/tabs.png" width="240" alt="A folder's tabs, with their agents, branches and status">
+</p>
+
+## What it does
+
+- **The waiting list**: nerdr's own questions first, to answer yes or no,
+  then the agents that ask something, then those that are done.
+- **An agent's screen**, as text, with keys to answer with (1, 2, 3,
+  enter, esc, arrows, y, n…), text typed in, or a message queued for the
+  agent. Terminals the same way.
+- **Tabs**: their agents, branches, pull requests and CI. Start a new tab,
+  open a terminal or another agent in one, have an agent's work reviewed,
+  close a tab, wake one that sleeps.
+- **Previews** of a dev server on the machine, forwarded over the SSH
+  connection and shown in the app. No port is opened.
+- **Speech**: hold the microphone and talk to an agent, with the phone's
+  recognizer or your own provider's key.
+- **Several machines** at once, and the machines behind one, as nerdr's
+  `[[servers]]` reach them.
+
+## How it works
 
 ```
-app ──SSH──▶ nerdr-mobile serve ──▶ nerdr api ──▶ nerdr
-app ◀── Firebase ◀── relay ◀── nerdr-mobile watch ◀── nerdr api ◀── nerdr
+phone ──SSH──▶ nerdr-mobile serve ──▶ nerdr api ──▶ nerdr
 ```
 
-The connector runs on the same machine as nerdr. The app reaches it over
-SSH, so the connector opens no port and SSH decides who gets in. To
-reach the machine from a phone anywhere without opening it to the
-internet, put both on a private network such as
-[Tailscale](https://tailscale.com/). nerdr itself is not changed: what the app
-needs and nerdr's API lacks is added to the API in nerdr's repository.
+The app connects over SSH to the machine nerdr runs on, and runs the
+*connector*, `nerdr-mobile serve`, there. The connector talks to nerdr
+through `nerdr api`, and to the app in [the app's protocol](docs/protocol.md).
+It opens no port, keeps no server running, and SSH decides who gets in:
+the app has a key of its own, which you add to `authorized_keys`.
 
-## Try the connector
+To reach the machine from anywhere without opening it to the internet,
+put the phone and the machine on a private network such as
+[Tailscale](https://tailscale.com/).
 
-Start nerdr in a folder, then, from a terminal that is not one of
-nerdr's own (nerdr refuses its agents and terminals the API):
+## Set up
+
+You need nerdr running on a Linux or macOS machine, and an Android phone.
+iOS is written but not built yet.
+
+### 1. Install the connector, where nerdr runs
 
 ```sh
-cd connector
-go build -o nerdr-mobile ./cmd/nerdr-mobile
-echo '{"id":1,"op":"folders"}' | ./nerdr-mobile serve
+curl -fsSL https://nerdr.app/install-mobile.sh | sh
 ```
 
-With no folder named, the connector serves every folder nerdr runs in,
-and finds new ones as nerdr is started in them. To serve only some, name
-them: `./nerdr-mobile serve ~/develop`.
+It puts `nerdr-mobile` in `~/.local/bin`. Or with Homebrew,
+`brew install nerdr-dev/tap/nerdr-mobile`, or with Go 1.27 or newer,
+`go install github.com/nerdr-dev/nerdr-mobile/connector/cmd/nerdr-mobile@latest`.
+The archives are also on the [releases page](https://github.com/nerdr-dev/nerdr-mobile/releases).
 
-From another machine, as the app will:
+SSH runs commands without your login shell's PATH, so the app looks for
+`nerdr-mobile` in `~/.local/bin`, `~/bin`, `~/go/bin`, `/usr/local/bin`
+and `/opt/homebrew/bin` itself. The connector looks for `nerdr` in
+`~/.local/bin` too.
 
-```sh
-ssh box nerdr-mobile serve
-```
+### 2. Install the app
 
-The app connects to several such machines at once. It can also reach the
-machines in `[[servers]]` of nerdr's config on `box` through `box`
-alone, when the connector is started with the folder nerdr runs in
-there:
+Download `nerdr-mobile.apk` from the
+[latest release](https://github.com/nerdr-dev/nerdr-mobile/releases/latest)
+on the phone, open it, and allow installing from that source when Android
+asks. There is no Play Store or App Store version yet. Later releases
+install over it, as updates.
 
-```sh
-ssh box nerdr-mobile serve --servers ~/develop
-```
+### 3. Connect
 
-The connector then follows those machines through
-[`nerdr api --servers`](https://nerdr.app/api/servers/) too, each a
-nerdr more, named by its machine. `watch` takes `--servers` the same
-way, so they notify too.
+1. Make sure SSH works from the phone's network to the machine, for
+   example with both on Tailscale. In the Android emulator, the machine
+   it runs on is `10.0.2.2`.
+2. In the app, add a server: the host, the user and the port.
+3. The app makes an SSH key of its own (Ed25519, kept in the phone's
+   secure storage) and shows its public half. Add that line to
+   `~/.ssh/authorized_keys` on the machine.
+4. Connect. The app remembers the machine's host key the first time, and
+   refuses to connect if it changes later.
 
-SSH runs commands without your login shell's PATH. The connector looks
-for `nerdr` in `~/.local/bin` too; if it is somewhere else, say where
-with `--nerdr /path/to/nerdr`.
+Start nerdr in a folder on the machine, as you always do, and it shows
+up in the app. The connector serves every folder nerdr runs in, and
+finds new ones as nerdr is started. To serve only some, give the command
+under *Advanced* in the server's settings, as in
+`nerdr-mobile serve ~/develop`.
+
+<p>
+  <img src="docs/screenshots/settings-server.png" width="240" alt="A server's settings: host, user, port and the app's public key">
+  <img src="docs/screenshots/new-tab.png" width="240" alt="Starting a new tab from the phone">
+  <img src="docs/screenshots/home-dark.png" width="240" alt="The waiting list in dark mode">
+</p>
+
+### Several machines
+
+The app connects to every server in its settings at once, and shows
+their folders together: *Add a server*, and do the steps above on that
+machine too. One SSH key serves them all.
+
+A machine the phone cannot reach can be reached through one it can, as
+nerdr reaches the machines in its config's `[[servers]]`. Under
+*Advanced* in that server's settings, say the folder nerdr runs in there,
+in *Through nerdr in*. The app then runs
+`nerdr-mobile serve --servers FOLDER`, and the connector follows those
+machines through [`nerdr api --servers`](https://nerdr.app/api/servers/),
+each a folder named by its machine. Those machines need only nerdr, not
+the connector. This needs a nerdr newer than v0.6.0.
+
+See [the app's README](app/README.md) for all it does, how speech treats
+your sound and keys, and its code.
 
 ## Notifications
 
-`watch` is the connector as a service. It follows the same folders all
-the time and says when an agent asks something or is done, and when
-nerdr itself asks. Without a relay it prints each message as a line of
-JSON:
+Push notifications, when an agent asks something or is done, are built
+but not yet in the released app: they need a relay run for it, which
+there is not yet. If you build the app yourself, with your own Firebase
+project, you can run them:
 
-```sh
-./nerdr-mobile watch
+```
+phone ◀── Firebase ◀── relay ◀── nerdr-mobile watch ◀── nerdr api ◀── nerdr
 ```
 
-```json
-{"type":"notify","key":"5f0c2a9e41d7b3aa","kind":"asks","badge":1,"folder":"/home/you/develop","tab_id":"9f3c01aa","tab":"fix-login","agent_id":"9f3c01aa","agent_num":1,"agent_kind":"claude"}
-{"type":"retract","key":"5f0c2a9e41d7b3aa","badge":0}
-```
+`nerdr-mobile watch` is the connector as a service. It follows the same
+folders all the time and says when an agent asks something or is done,
+and when nerdr itself asks. The [relay](relay/README.md) sends that on
+through Firebase, whose keys a connector on your machine must not hold.
 
-- A message says which tab and agent, never what the agent shows: that
-  can hold code and secrets, and a notification passes through Google
-  and Apple.
+- A notification says which tab and agent, never what the agent shows:
+  that can hold code and secrets, and a notification passes through
+  Google and Apple.
 - Something must have needed you for `--delay` (5 seconds) before it is
   said, so an agent that asks and goes on at once is not mentioned.
-- Each thing is said once. When it no longer needs you, for example
-  because you answered at your desk, a `retract` takes the notification
-  away.
-- What already waits when `watch` starts is counted in `badge`, not
-  announced.
-- When nerdr in a folder has been away for a minute, because it was
-  quit, what needed you there is retracted.
-
-To reach a phone, the messages go to the [relay](relay/README.md), which
-sends them on through Firebase. For now the relay runs on the same
-machine:
+- When it no longer needs you, for example because you answered at your
+  desk, the notification is taken away.
 
 ```sh
 cd relay && go build -o nerdr-relay ./cmd/nerdr-relay
-./nerdr-relay --data ~/.local/share/nerdr-relay    # add --fcm KEYFILE to really send
-./nerdr-mobile watch --relay http://127.0.0.1:8787
+./nerdr-relay --data ~/.local/share/nerdr-relay --fcm KEYFILE
+nerdr-mobile watch --relay http://127.0.0.1:8787
 ```
 
-The devices are those the app registered over
-[the protocol](docs/protocol.md#notifications). Until there is an app,
-register one by hand, with any token, and see the relay log what it
-would send:
-
-```sh
-echo '{"id":1,"op":"push_register","platform":"android","token":"x","name":"test"}' |
-  ./nerdr-mobile serve
-```
-
-The connector keeps its devices and its key in `~/.config/nerdr-mobile`.
-
-To keep `watch` running, make it a service, for example with systemd in
-`~/.config/systemd/user/nerdr-mobile.service`:
+Without `--relay`, `watch` prints each message as a line of JSON, to see
+what it would send. To keep it running, make it a service, for example
+with systemd in `~/.config/systemd/user/nerdr-mobile.service`:
 
 ```ini
 [Unit]
 Description=nerdr-mobile watch
 
 [Service]
-ExecStart=%h/bin/nerdr-mobile watch --relay http://127.0.0.1:8787
+ExecStart=%h/.local/bin/nerdr-mobile watch --relay http://127.0.0.1:8787
 Restart=always
 
 [Install]
@@ -138,13 +173,60 @@ systemctl --user enable --now nerdr-mobile
 loginctl enable-linger    # so it runs while you are not logged in
 ```
 
-## Tests
+Setting up Firebase for the app is in [the app's README](app/README.md#notifications).
+
+## State
+
+Early. Android only: iOS is written but not built, and notifications
+have not reached a real phone yet.
+The protocol between app and connector may still change: use the same
+release of both.
+
+## Repository
+
+| Folder | What |
+|---|---|
+| [`connector/`](connector/) | `nerdr-mobile`, on the machine nerdr runs on. Go |
+| [`app/`](app/README.md) | The app, for Android and iOS. Flutter |
+| [`relay/`](relay/README.md) | The push gateway between `watch` and Firebase. Go |
+| [`docs/`](docs/protocol.md) | The protocol the app and the connector speak |
+
+nerdr itself is not changed for the app: what the app needs and nerdr's
+API lacks is added to the API in nerdr's repository.
+
+### Build and test
 
 ```sh
-cd connector && go test ./...
+cd connector && go build -o nerdr-mobile ./cmd/nerdr-mobile && go test ./...
 cd relay && go test ./...
-cd app && flutter test
+cd app && flutter test && flutter build apk --debug
 ```
+
+Try the connector by hand, from a terminal that is not one of nerdr's
+own (nerdr refuses its agents and terminals the API):
+
+```sh
+echo '{"id":1,"op":"folders"}' | ./nerdr-mobile serve
+```
+
+To try the app without nerdr, `app/tool/fake_nerdr.py` plays it, with two
+tabs whose agents work, ask and finish by themselves:
+`nerdr-mobile serve --nerdr app/tool/fake_nerdr.py`.
+
+### Releasing
+
+Push a tag, `git tag v0.1.0 && git push origin v0.1.0`, and
+[the release workflow](.github/workflows/release.yml) builds the
+connector for Linux and macOS and the signed APK, and puts them on one
+GitHub release with `checksums.txt`. It needs these secrets:
+
+| Secret | What |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | The release keystore, `base64 -w0 upload.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | Its password, also the key's |
+| `ANDROID_KEY_ALIAS` | The key's alias |
+| `GOOGLE_SERVICES_JSON_BASE64` | Optional: Firebase for the app |
+| `HOMEBREW_TAP_TOKEN` | Optional: to update `nerdr-dev/homebrew-tap` |
 
 ## Licence
 
