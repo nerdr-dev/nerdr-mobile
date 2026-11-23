@@ -1,7 +1,8 @@
 // Package serve is the connector's side of the protocol the app speaks
 // (docs/protocol.md): JSON lines over any stream, here standard input and
-// output under SSH. It keeps a connection to the nerdr of each folder,
-// passes requests on and tags nerdr's events with their folder.
+// output under SSH. It keeps a connection to the nerdr of each folder, and
+// of each other machine it reaches, passes requests on and tags nerdr's
+// events with their folder and machine.
 package serve
 
 import (
@@ -38,6 +39,9 @@ type Config struct {
 	// Starter starts nerdr in a folder, and lists those it could be
 	// started in; nil if nerdr cannot be started.
 	Starter Starter
+	// Salt is mixed into each nerdr's key, so that two connectors give
+	// the same folder different ones: the connector's, push.Salt.
+	Salt string
 }
 
 // Starter starts nerdr where it does not run.
@@ -100,21 +104,36 @@ func (s *server) write(v any) {
 	s.wmu.Unlock()
 }
 
-// Folder tells the app that a folder's nerdr was reached, or no longer is.
-func (s *server) Folder(f follow.Folder, _ *nerdrapi.Client) {
-	s.write(struct {
-		Event string `json:"event"`
-		follow.Folder
-	}{"folder", f})
+// folderInfo is a folder as the app is told of it: with the key its
+// notifications name it by.
+type folderInfo struct {
+	follow.Folder
+	Key string `json:"key"`
 }
 
-// Event passes on one of nerdr's events, with the folder it is from.
-func (s *server) Event(folder string, line json.RawMessage) {
+func (s *server) info(f follow.Folder) folderInfo {
+	return folderInfo{f, push.FolderKey(s.cfg.Salt, f.Place())}
+}
+
+// Folder tells the app that a folder's nerdr was reached, or no longer is.
+func (s *server) Folder(f follow.Folder, _ follow.Caller) {
+	s.write(struct {
+		Event string `json:"event"`
+		folderInfo
+	}{"folder", s.info(f)})
+}
+
+// Event passes on one of nerdr's events, with the folder it is from; one
+// from another machine says its machine already.
+func (s *server) Event(machine, folder string, line json.RawMessage) {
 	var ev map[string]json.RawMessage
 	if json.Unmarshal(line, &ev) != nil {
 		return
 	}
 	ev["folder"], _ = json.Marshal(folder)
+	if machine != "" {
+		ev["machine"], _ = json.Marshal(machine)
+	}
 	s.write(ev)
 }
 
@@ -125,17 +144,32 @@ func (s *server) handle(line []byte) reply {
 		return reply{Error: "a request is one JSON object on a line"}
 	}
 	r := reply{ID: req["id"]}
-	var op, folder string
+	var op, folder, machine string
 	_ = json.Unmarshal(req["op"], &op)
 	_ = json.Unmarshal(req["folder"], &folder)
+	_ = json.Unmarshal(req["machine"], &machine)
 	delete(req, "id")
 	delete(req, "op")
 	delete(req, "folder")
-	switch op {
-	case "":
+	delete(req, "machine")
+	if machine == "local" {
+		machine = ""
+	}
+	switch {
+	case op == "":
 		r.Error = "the request has no op"
+		return r
+	case machine != "" && (op == "ports" || op == "stopped" || op == "start"):
+		r.Error = op + " is for the connector's own machine only, not " + machine
+		return r
+	}
+	switch op {
 	case "folders":
-		r.Result = s.fo.List()
+		list := []folderInfo{}
+		for _, f := range s.fo.List() {
+			list = append(list, s.info(f))
+		}
+		r.Result = list
 	case "subscribe":
 		r.Error = "the connector sends every folder's events without being asked"
 	case "ports":
@@ -163,7 +197,7 @@ func (s *server) handle(line []byte) reply {
 			r.Result, r.Error = nil, err.Error()
 		}
 	default:
-		c, err := s.fo.Client(folder)
+		c, err := s.fo.Client(machine, folder)
 		if err == nil {
 			r.Result, err = c.Call(op, req)
 		}
@@ -216,7 +250,7 @@ func (s *server) start(folder string) error {
 	case !s.mayStart(folder):
 		return fmt.Errorf("the connector does not serve the folder %q", folder)
 	}
-	if _, err := s.fo.Client(folder); err == nil {
+	if _, err := s.fo.Client("", folder); err == nil {
 		// It runs, and is reached: nothing to start.
 		return nil
 	}

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'config.dart';
+import 'hub.dart';
 import 'push.dart';
 import 'session.dart';
 import 'transport.dart';
@@ -14,13 +15,15 @@ class AppScope extends InheritedWidget {
   const AppScope({
     super.key,
     required this.settings,
-    required this.session,
+    required this.hub,
     required this.push,
     required super.child,
   });
 
   final Settings settings;
-  final Session session;
+
+  /// The connections to every server.
+  final Hub hub;
   final Push push;
 
   static AppScope of(BuildContext context) =>
@@ -30,10 +33,8 @@ class AppScope extends InheritedWidget {
   bool updateShouldNotify(AppScope old) => false;
 }
 
-/// Opens the connection to the connector as the settings say.
-Dialer sshDialer(Settings settings) => () async {
-  final server = settings.server;
-  if (server == null) throw StateError('No server is set up.');
+/// Opens the connection to server's connector.
+Dialer sshDialer(Settings settings, ServerConfig server) => () async {
   return dialSsh(
     server,
     await settings.sshKey(),
@@ -55,7 +56,7 @@ class NerdrApp extends StatefulWidget {
 }
 
 class _NerdrAppState extends State<NerdrApp> with WidgetsBindingObserver {
-  late final Session session;
+  late final Hub hub;
   final navigator = GlobalKey<NavigatorState>();
   final messenger = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<Notice>? _notices;
@@ -64,14 +65,17 @@ class _NerdrAppState extends State<NerdrApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    session = Session(
-      sshDialer(widget.settings),
-      onConnected: widget.push.register,
+    hub = Hub(
+      () => widget.settings.servers,
+      (server) => sshDialer(widget.settings, server),
+      onConnected: (s, c) => widget.push.register(s.id, c),
     );
     widget.push.onToken = () {
-      if (session.client case final c?) widget.push.register(c);
+      for (final s in hub.sessions) {
+        if (s.client case final c?) widget.push.register(s.id, c);
+      }
     };
-    _notices = session.notices.listen((n) {
+    _notices = hub.notices.listen((n) {
       messenger.currentState?.showSnackBar(
         SnackBar(
           content: Text(n.text),
@@ -79,19 +83,19 @@ class _NerdrAppState extends State<NerdrApp> with WidgetsBindingObserver {
         ),
       );
     });
-    if (widget.settings.server != null) session.start();
+    hub.start();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) session.resume();
+    if (state == AppLifecycleState.resumed) hub.resume();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _notices?.cancel();
-    session.dispose();
+    hub.dispose();
     super.dispose();
   }
 
@@ -99,7 +103,7 @@ class _NerdrAppState extends State<NerdrApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return AppScope(
       settings: widget.settings,
-      session: session,
+      hub: hub,
       push: widget.push,
       child: MaterialApp(
         title: 'nerdr',
@@ -114,8 +118,8 @@ class _NerdrAppState extends State<NerdrApp> with WidgetsBindingObserver {
             brightness: Brightness.dark,
           ),
         ),
-        home: widget.settings.server == null
-            ? const SettingsScreen(firstRun: true)
+        home: widget.settings.servers.isEmpty
+            ? const ServerScreen(firstRun: true)
             : const HomeScreen(),
       ),
     );

@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/watch"
 )
 
@@ -64,16 +65,9 @@ func loadKey(dir string) (ed25519.PrivateKey, error) {
 	path := filepath.Join(dir, "key")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		seed := make([]byte, ed25519.SeedSize)
-		_, _ = rand.Read(seed)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-		data = []byte(base64.RawURLEncoding.EncodeToString(seed) + "\n")
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
+		data, err = makeKey(dir, path)
+	}
+	if err != nil {
 		return nil, err
 	}
 	seed, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(string(data)))
@@ -81,6 +75,44 @@ func loadKey(dir string) (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("%s is not a connector's key", path)
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// makeKey makes the key file at path, and is what it holds. serve and
+// watch can both find none at once: the key is written whole to a file
+// of its own and linked into place, which fails if the other was first,
+// and then the other's is the key. So both have the one key, as the
+// relay and the app's folder keys need.
+func makeKey(dir, path string) ([]byte, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	_, _ = rand.Read(seed)
+	tmp, err := os.CreateTemp(dir, "key-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	data := []byte(base64.RawURLEncoding.EncodeToString(seed) + "\n")
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o600)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Link(tmp.Name(), path); errors.Is(err, fs.ErrExist) {
+		return os.ReadFile(path)
+	} else if err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 // sign is the Authorization header of a request, as the relay wants it.
@@ -101,10 +133,32 @@ type message struct {
 	QuestionID string `json:"question_id,omitempty"`
 }
 
-// FolderKey is how a notification names a folder: the first 16 hex
-// digits of the SHA-256 of its path.
-func FolderKey(folder string) string {
-	sum := sha256.Sum256([]byte(folder))
+// FolderKey is how a notification names a nerdr, by its place (see
+// follow.Place): the first 16 hex digits of the SHA-256 of the salt, a
+// zero byte and the place; with no salt, of the place alone. The
+// connector says each folder's key to the app.
+func FolderKey(salt, place string) string {
+	if salt != "" {
+		place = salt + "\x00" + place
+	}
+	sum := sha256.Sum256([]byte(place))
+	return hex.EncodeToString(sum[:8])
+}
+
+// Salt is the connector's salt for keys, from its key in dir, made now if
+// there is none: so that two connectors, each with a folder of the same
+// path, name it by different keys, and their notifications do not
+// replace one another on a phone that has both.
+func Salt(dir string) (string, error) {
+	key, err := loadKey(dir)
+	if err != nil {
+		return "", err
+	}
+	return salt(key), nil
+}
+
+func salt(key ed25519.PrivateKey) string {
+	sum := sha256.Sum256(key.Public().(ed25519.PublicKey))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -128,10 +182,12 @@ func (r *Relay) Send(ctx context.Context, m watch.Message) {
 		r.Log("the devices: %v", err)
 		return
 	}
-	// Tell the relay of the devices that are no longer there.
+	// Tell the relay of the devices that are no longer there, or are off:
+	// so it forgets this connector's count for them, which it adds to the
+	// others' on the same phone. One turned on again is registered anew.
 	now := map[string]bool{}
 	for _, d := range list {
-		now[d.ID] = true
+		now[d.ID] = d.On
 	}
 	for id := range r.registered {
 		if !now[id] {
@@ -151,9 +207,9 @@ func (r *Relay) Send(ctx context.Context, m watch.Message) {
 		return
 	}
 	wire := message{Message: m, QuestionID: strings.Trim(string(m.QuestionID), `"`)}
-	wire.Message.Folder, wire.Message.QuestionID = "", nil
-	if m.Folder != "" {
-		wire.Folder = FolderKey(m.Folder)
+	wire.Message.Folder, wire.Message.Machine, wire.Message.QuestionID = "", "", nil
+	if m.Folder != "" || m.Machine != "" {
+		wire.Folder = FolderKey(salt(r.key), follow.Place(m.Machine, m.Folder))
 	}
 	wire.Tab, wire.AgentKind, wire.QuestionKind = short(m.Tab), short(m.AgentKind), short(m.QuestionKind)
 

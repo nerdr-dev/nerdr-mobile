@@ -13,10 +13,10 @@ import 'tab_strip.dart';
 /// older nerdr answers them with "no op", which is said plainly. Their
 /// errors are sentences for people, shown as they come.
 class TabActions {
-  TabActions(this.context, this.folder, this.tab, {this.replace = false});
+  TabActions(this.context, this.place, this.tab, {this.replace = false});
 
   final BuildContext context;
-  final String folder;
+  final String place;
   final NerdrTab tab;
 
   /// Whether a new terminal or agent takes the place of the screen it was
@@ -34,7 +34,7 @@ class TabActions {
 
   Future<dynamic> _request(String op, Map<String, dynamic> params) async {
     try {
-      return await AppScope.of(context).session.request(folder, op, params);
+      return await AppScope.of(context).hub.request(place, op, params);
     } catch (e) {
       if (context.mounted) showError(context, explain(e));
       rethrow;
@@ -49,7 +49,7 @@ class TabActions {
       if (id == null || !context.mounted) return;
       _open(
         AgentScreen(
-          folder: folder,
+          place: place,
           terminal: Terminal(id: id, name: 'terminal', running: true),
           tabId: tab.id,
         ),
@@ -65,7 +65,7 @@ class TabActions {
   /// Starts another agent beside the tab's own, of a kind the user picks,
   /// with a first message if they give one, and goes to it.
   Future<void> newAgent() async {
-    final kinds = AppScope.of(context).session.folders[folder]?.state?.agents;
+    final kinds = AppScope.of(context).hub.folders[place]?.state?.agents;
     final pick = await _pickAgent(
       title: 'New agent in ${tab.name}',
       kinds: kinds ?? const [],
@@ -82,7 +82,7 @@ class TabActions {
       });
       final id = (res as Map?)?['id'] as String?;
       if (id == null || !context.mounted) return;
-      _open(AgentScreen(folder: folder, agentId: id, tabId: tab.id));
+      _open(AgentScreen(place: place, agentId: id, tabId: tab.id));
     } catch (_) {}
   }
 
@@ -111,7 +111,7 @@ class TabActions {
       if (chosen == null || !context.mounted) return;
       of = chosen;
     }
-    final kinds = AppScope.of(context).session.folders[folder]?.state?.agents;
+    final kinds = AppScope.of(context).hub.folders[place]?.state?.agents;
     final pick = await _pickAgent(
       title: 'Review ${of.label}\'s work',
       kinds: kinds ?? const [],
@@ -174,10 +174,14 @@ class TabActions {
       ),
     );
     if (sure != true || !context.mounted) return false;
-    final session = AppScope.of(context).session;
+    final session = AppScope.of(context).hub.sessionOf(place);
+    if (session == null) {
+      showError(context, 'Not connected.');
+      return false;
+    }
     final first = await closeTab(
       session,
-      folder,
+      place,
       tab.id,
       remove: remove,
       name: tab.name,
@@ -206,7 +210,7 @@ class TabActions {
       ),
     );
     if (keep != true || !context.mounted) return false;
-    final again = await closeTab(session, folder, tab.id, name: tab.name);
+    final again = await closeTab(session, place, tab.id, name: tab.name);
     if (context.mounted) showError(context, explain(again.message));
     return again.closed == Closed.yes;
   }

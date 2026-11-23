@@ -10,22 +10,22 @@ import 'common.dart';
 
 /// Picks a server on the machine to preview, those of tab first, and
 /// opens it.
-Future<void> pickPreview(BuildContext context, String folder, NerdrTab tab) =>
+Future<void> pickPreview(BuildContext context, String place, NerdrTab tab) =>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _PortPicker(folder: folder, tab: tab, outer: context),
+      builder: (_) => _PortPicker(place: place, tab: tab, outer: context),
     );
 
 class _PortPicker extends StatefulWidget {
   const _PortPicker({
-    required this.folder,
+    required this.place,
     required this.tab,
     required this.outer,
   });
 
-  final String folder;
+  final String place;
   final NerdrTab tab;
   final BuildContext outer;
 
@@ -53,8 +53,7 @@ class _PortPickerState extends State<_PortPicker> {
   Future<void> _load() async {
     setState(() => error = null);
     try {
-      final res = await AppScope.of(context).session
-          .request(widget.folder, 'ports');
+      final res = await AppScope.of(context).hub.request(widget.place, 'ports');
       if (mounted) setState(() => ports = ListeningPort.listFromJson(res));
     } catch (e) {
       if (!mounted) return;
@@ -73,6 +72,7 @@ class _PortPickerState extends State<_PortPicker> {
     Navigator.of(widget.outer).push(
       MaterialPageRoute<void>(
         builder: (_) => PreviewScreen(
+          place: widget.place,
           host: host,
           port: port,
           title: title.isEmpty ? '${widget.tab.name}  :$port' : title,
@@ -192,10 +192,14 @@ class _PortPickerState extends State<_PortPicker> {
 class PreviewScreen extends StatefulWidget {
   const PreviewScreen({
     super.key,
+    required this.place,
     required this.host,
     required this.port,
     required this.title,
   });
+
+  /// The folder whose server's connection the port is reached over.
+  final String place;
 
   final String host;
   final int port;
@@ -219,12 +223,12 @@ class _PreviewScreenState extends State<PreviewScreen> {
   }
 
   Future<void> _start() async {
-    final session = AppScope.of(context).session;
+    final session = AppScope.of(context).hub;
     setState(() => error = null);
     LocalForward? f;
     try {
       f = await LocalForward.start(
-        () => session.forward(widget.host, widget.port),
+        () => session.forward(widget.place, widget.host, widget.port),
       );
       if (!mounted) {
         await f.close();

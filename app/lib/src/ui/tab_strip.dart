@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../folder_state.dart';
 import '../protocol/models.dart';
-import '../session.dart';
+import '../hub.dart';
 import 'agent.dart';
 import 'common.dart';
 import 'tab.dart';
@@ -36,13 +36,13 @@ void switchTo(BuildContext context, Widget screen) =>
 
 /// Switches to a tab: to the agent of it that needs you most, or to the
 /// tab itself when it has none.
-void switchToTab(BuildContext context, String folder, NerdrTab t) {
+void switchToTab(BuildContext context, String place, NerdrTab t) {
   final a = agentToOpen(t);
   switchTo(
     context,
     a == null
-        ? TabScreen(folder: folder, tabId: t.id)
-        : AgentScreen(folder: folder, agentId: a.id, tabId: t.id),
+        ? TabScreen(place: place, tabId: t.id)
+        : AgentScreen(place: place, agentId: a.id, tabId: t.id),
   );
 }
 
@@ -52,13 +52,13 @@ void switchToTab(BuildContext context, String folder, NerdrTab t) {
 class PaneStrip extends StatefulWidget implements PreferredSizeWidget {
   const PaneStrip({
     super.key,
-    required this.folder,
+    required this.place,
     required this.tab,
     this.agentId,
     this.terminalId,
   });
 
-  final String folder;
+  final String place;
   final NerdrTab tab;
 
   /// The pane shown now.
@@ -111,7 +111,7 @@ class _PaneStripState extends State<PaneStrip> {
                   : () => switchTo(
                       context,
                       AgentScreen(
-                        folder: widget.folder,
+                        place: widget.place,
                         agentId: a.id,
                         tabId: t.id,
                       ),
@@ -132,7 +132,7 @@ class _PaneStripState extends State<PaneStrip> {
                   : () => switchTo(
                       context,
                       AgentScreen(
-                        folder: widget.folder,
+                        place: widget.place,
                         terminal: term,
                         tabId: t.id,
                       ),
@@ -203,16 +203,18 @@ class _Chip extends StatelessWidget {
 
 /// What needs the user elsewhere, as one light: red when an agent asks or
 /// nerdr does, green when one is done, hollow when nothing waits. The
-/// agent shown now is left out: it is in sight.
+/// agent shown now, [except] in the folder [place], is left out: it is
+/// in sight. IDs are a folder's own: another folder can have the same.
 ({String light, int count}) needsYouElsewhere(
   Iterable<FolderState> folders, {
+  String? place,
   String? except,
 }) {
   var asks = 0, done = 0;
   for (final f in folders) {
     asks += f.questions.length;
     for (final w in f.waiting) {
-      if (w.agent.id == except) continue;
+      if (w.agent.id == except && (place == null || f.id == place)) continue;
       if (w.agent.state == AgentStates.blocked) {
         asks++;
       } else {
@@ -233,19 +235,25 @@ class _Chip extends StatelessWidget {
 class NeedsYouButton extends StatelessWidget {
   const NeedsYouButton({
     super.key,
-    required this.session,
+    required this.hub,
+    required this.place,
     this.tabId,
     this.agentId,
   });
 
-  final Session session;
+  final Hub hub;
 
-  /// Where the user is now.
+  /// Where the user is now: the folder, and its tab and agent.
+  final String place;
   final String? tabId, agentId;
 
   @override
   Widget build(BuildContext context) {
-    final n = needsYouElsewhere(session.folders.values, except: agentId);
+    final n = needsYouElsewhere(
+      hub.folders.values,
+      place: place,
+      except: agentId,
+    );
     final tip = switch (n.light) {
       AgentStates.blocked => 'Something asks you',
       AgentStates.done => 'Something is done',
@@ -253,7 +261,7 @@ class NeedsYouButton extends StatelessWidget {
     };
     return IconButton(
       tooltip: '$tip: every worktree',
-      onPressed: () => showWorktrees(context, session, tabId: tabId),
+      onPressed: () => showWorktrees(context, hub, place: place, tabId: tabId),
       icon: Badge(
         isLabelVisible: n.count > 0,
         label: Text('${n.count}'),
@@ -265,10 +273,15 @@ class NeedsYouButton extends StatelessWidget {
   }
 }
 
-/// Every worktree of every folder, by repository, to switch to one.
+/// Every worktree of every folder, of every server, by repository, to
+/// switch to one.
+///
+/// The tab shown now is [tabId] of the folder [place]: tab IDs are a
+/// folder's own, and two servers' can be the same.
 Future<void> showWorktrees(
   BuildContext context,
-  Session session, {
+  Hub hub, {
+  String? place,
   String? tabId,
 }) => showModalBottomSheet<void>(
   context: context,
@@ -279,10 +292,10 @@ Future<void> showWorktrees(
     initialChildSize: 0.6,
     maxChildSize: 0.95,
     builder: (sheet, scroll) => ListenableBuilder(
-      listenable: session,
+      listenable: hub,
       builder: (sheet, _) {
         final folders = [
-          for (final f in session.folders.values)
+          for (final f in hub.folders.values)
             if (f.running && f.state != null) f,
         ];
         final small = Theme.of(sheet).textTheme.labelLarge;
@@ -294,7 +307,7 @@ Future<void> showWorktrees(
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                   child: Text(
-                    baseName(f.folder),
+                    placeName(hub, f),
                     style: Theme.of(sheet).textTheme.titleSmall,
                   ),
                 ),
@@ -315,7 +328,7 @@ Future<void> showWorktrees(
                 for (final t in g.tabs)
                   ListTile(
                     dense: true,
-                    selected: t.id == tabId,
+                    selected: f.id == place && t.id == tabId,
                     leading: AgentStateIcon(t.lit),
                     title: Text(t.name, overflow: TextOverflow.ellipsis),
                     subtitle: t.status.isEmpty
@@ -327,7 +340,9 @@ Future<void> showWorktrees(
                           ),
                     onTap: () {
                       Navigator.of(sheet).pop();
-                      if (t.id != tabId) switchToTab(context, f.folder, t);
+                      if (f.id != place || t.id != tabId) {
+                        switchToTab(context, f.id, t);
+                      }
                     },
                   ),
               ],

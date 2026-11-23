@@ -6,9 +6,21 @@ import 'protocol/client.dart';
 import 'protocol/models.dart';
 
 /// How a notification names a folder: the first 16 hex digits of the
-/// SHA-256 of its path, as the connector makes it.
+/// SHA-256 of its path, as a connector from before it said each folder's
+/// key made it.
 String folderKey(String folder) =>
     sha256.convert(utf8.encode(folder)).toString().substring(0, 16);
+
+/// Names a nerdr among those of every server: the server's ID, and the
+/// folder there or, on a machine the connector reaches through
+/// `nerdr api --servers`, that machine. With no server ID, as with one
+/// session alone, a folder is named by its path.
+String placeId(String server, String? machine, String folder) {
+  if (server.isEmpty && machine == null) return folder;
+  return machine == null
+      ? '$server\u0000\u0000$folder'
+      : '$server\u0000$machine';
+}
 
 /// An agent with its tab.
 typedef TabAgent = ({NerdrTab tab, Agent agent});
@@ -16,10 +28,29 @@ typedef TabAgent = ({NerdrTab tab, Agent agent});
 /// What is known of the nerdr of one folder: its state, kept up to date
 /// with its events.
 class FolderState {
-  FolderState(this.folder);
+  FolderState(this.folder, {String? id, this.machine, this.server = ''})
+    : id = id ?? placeId(server, machine, folder);
 
-  final String folder;
-  late final String key = folderKey(folder);
+  /// Where nerdr runs. On another machine, "" until it was first reached.
+  String folder;
+
+  /// The machine, when the connector reaches it through
+  /// `nerdr api --servers`; null for the connector's own.
+  final String? machine;
+
+  /// The ID of the server whose connector serves it.
+  final String server;
+
+  /// Names it among the nerdrs of every server: see [placeId].
+  final String id;
+
+  /// What the connector's notifications name it by; as the connector
+  /// says, or else as an older connector made it.
+  String? connectorKey;
+  String get key => connectorKey ?? folderKey(folder);
+
+  /// The fields that name it in a request to the connector.
+  Map<String, dynamic> get params => {'folder': folder, 'machine': ?machine};
 
   /// Whether nerdr is reached there, its version, or why not.
   bool running = false;

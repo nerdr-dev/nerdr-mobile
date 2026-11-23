@@ -11,18 +11,18 @@ import 'tab_actions.dart';
 /// A tab: what it was asked, where the work stands, its agents, branches
 /// and terminals.
 class TabScreen extends StatelessWidget {
-  const TabScreen({super.key, required this.folder, required this.tabId});
+  const TabScreen({super.key, required this.place, required this.tabId});
 
-  final String folder;
+  final String place;
   final String tabId;
 
   @override
   Widget build(BuildContext context) {
-    final session = AppScope.of(context).session;
+    final hub = AppScope.of(context).hub;
     return ListenableBuilder(
-      listenable: session,
+      listenable: hub,
       builder: (context, _) {
-        final t = session.folders[folder]?.tab(tabId);
+        final t = hub.folders[place]?.tab(tabId);
         if (t == null) {
           return Scaffold(
             appBar: AppBar(),
@@ -35,11 +35,11 @@ class TabScreen extends StatelessWidget {
           appBar: AppBar(
             title: Text(t.name),
             actions: [
-              LinkChip(session),
+              LinkChip.of(hub.sessionOf(place)),
               PopupMenuButton<String>(
                 onSelected: (v) async {
                   if (v != 'close') return;
-                  final closed = await TabActions(context, folder, t).close();
+                  final closed = await TabActions(context, place, t).close();
                   if (closed && context.mounted) Navigator.of(context).pop();
                 },
                 itemBuilder: (_) => const [
@@ -60,23 +60,26 @@ class TabScreen extends StatelessWidget {
                       icon: const Icon(Icons.terminal),
                       label: const Text('Terminal'),
                       onPressed: () =>
-                          TabActions(context, folder, t).newTerminal(),
+                          TabActions(context, place, t).newTerminal(),
                     ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.smart_toy_outlined),
                       label: const Text('Agent'),
-                      onPressed: () =>
-                          TabActions(context, folder, t).newAgent(),
+                      onPressed: () => TabActions(context, place, t).newAgent(),
                     ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.public),
                       label: const Text('Preview'),
-                      onPressed: () => pickPreview(context, folder, t),
+                      // A machine reached through another has no SSH
+                      // connection of the app's to forward a port over.
+                      onPressed: hub.canPreview(place)
+                          ? () => pickPreview(context, place, t)
+                          : null,
                     ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.rate_review_outlined),
                       label: const Text('Review'),
-                      onPressed: () => TabActions(context, folder, t).review(),
+                      onPressed: () => TabActions(context, place, t).review(),
                     ),
                   ],
                 ),
@@ -88,7 +91,7 @@ class TabScreen extends StatelessWidget {
                   trailing: FilledButton.tonal(
                     onPressed: () => attempt(
                       context,
-                      () => session.request(folder, 'wake', {'tab': t.id}),
+                      () => hub.request(place, 'wake', {'tab': t.id}),
                     ),
                     child: const Text('Wake'),
                   ),
@@ -136,8 +139,7 @@ class TabScreen extends StatelessWidget {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) =>
-                          AgentScreen(folder: folder, agentId: a.id),
+                      builder: (_) => AgentScreen(place: place, agentId: a.id),
                     ),
                   ),
                 ),
@@ -179,7 +181,7 @@ class TabScreen extends StatelessWidget {
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => AgentScreen(
-                        folder: folder,
+                        place: place,
                         terminal: term,
                         tabId: t.id,
                       ),

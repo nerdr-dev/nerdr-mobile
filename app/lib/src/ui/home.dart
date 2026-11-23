@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../folder_state.dart';
+import '../hub.dart';
 import '../protocol/models.dart';
 import '../push.dart';
 import '../session.dart';
@@ -13,7 +14,7 @@ import 'new_tab.dart';
 import 'settings.dart';
 import 'tab.dart';
 
-/// The waiting list, and the tabs, of every folder.
+/// The waiting list, and the tabs, of every folder of every server.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -24,14 +25,14 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription<OpenTarget>? _opened;
   OpenTarget? _pending;
-  Session? _session;
+  Hub? _hub;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_session != null) return;
+    if (_hub != null) return;
     final scope = AppScope.of(context);
-    _session = scope.session..addListener(_tryOpen);
+    _hub = scope.hub..addListener(_tryOpen);
     _pending = scope.push.takeInitial();
     _opened = scope.push.opened.listen((t) {
       _pending = t;
@@ -42,7 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
-    _session?.removeListener(_tryOpen);
+    _hub?.removeListener(_tryOpen);
     _opened?.cancel();
     super.dispose();
   }
@@ -52,14 +53,14 @@ class _HomeScreenState extends State<HomeScreen> {
   void _tryOpen() {
     final t = _pending;
     if (t == null || !mounted) return;
-    final f = _session!.byKey(t.folder);
+    final f = _hub!.byKey(t.folder);
     if (f == null || f.state == null) return;
     _pending = null;
     Navigator.of(context).popUntil((r) => r.isFirst);
     if (t.agentId case final id? when f.find(id) != null) {
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => AgentScreen(folder: f.folder, agentId: id),
+          builder: (_) => AgentScreen(place: f.id, agentId: id),
         ),
       );
     }
@@ -67,23 +68,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final session = AppScope.of(context).session;
+    final hub = AppScope.of(context).hub;
     return ListenableBuilder(
-      listenable: session,
+      listenable: hub,
       builder: (context, _) {
-        final folders = session.folders.values.toList();
+        final folders = hub.folders.values.toList();
         final running = folders.where((f) => f.running).toList();
         final stopped = [
-          for (final s in session.stopped)
-            if (!session.folders.containsKey(s.folder)) s,
+          for (final s in hub.sessions)
+            for (final f in s.stopped)
+              if (!s.folders.containsKey(s.placeOf(f.folder))) (s, f),
+        ];
+        final down = [
+          for (final s in hub.sessions)
+            if (s.link != Link.connected) s,
         ];
         return Scaffold(
           appBar: AppBar(
-            title: Text(
-              session.needsYou > 0 ? 'nerdr (${session.needsYou})' : 'nerdr',
-            ),
+            title: Text(hub.needsYou > 0 ? 'nerdr (${hub.needsYou})' : 'nerdr'),
             actions: [
-              LinkChip(session),
+              LinkChip(hub.link, error: hub.error),
               IconButton(
                 icon: const Icon(Icons.settings),
                 tooltip: 'Settings',
@@ -104,17 +108,23 @@ class _HomeScreenState extends State<HomeScreen> {
               : null,
           body: RefreshIndicator(
             onRefresh: () async {
-              session.resume();
+              hub.resume();
               await Future.wait([
-                for (final f in running) session.fetch(f.folder),
-                session.listStopped(),
+                for (final f in running) hub.fetch(f.id),
+                for (final s in hub.sessions) s.listStopped(),
               ]);
             },
             child: ListView(
               padding: const EdgeInsets.only(bottom: 88),
               children: [
-                if (session.link != Link.connected) _LinkCard(session),
-                if (session.link == Link.connected &&
+                if (hub.sessions.isEmpty)
+                  const _Empty(
+                    'There is no server to connect to: add one in the '
+                    'settings.',
+                  ),
+                for (final s in down) _LinkCard(s),
+                if (hub.sessions.isNotEmpty &&
+                    down.isEmpty &&
                     folders.isEmpty &&
                     stopped.isEmpty)
                   const _Empty(
@@ -122,11 +132,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     'folder, and the folder comes here.',
                   ),
                 for (final f in folders)
-                  ..._folder(context, f, many: folders.length > 1),
+                  ..._folder(context, hub, f, many: folders.length > 1),
                 if (stopped.isNotEmpty) ...[
                   const _Section('Not running'),
                   GroupCard(
-                    children: [for (final s in stopped) _StoppedTile(s)],
+                    children: [
+                      for (final (s, f) in stopped)
+                        _StoppedTile(s, f, many: hub.sessions.length > 1),
+                    ],
                   ),
                 ],
               ],
@@ -139,16 +152,29 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<Widget> _folder(
     BuildContext context,
+    Hub hub,
     FolderState f, {
     required bool many,
   }) {
     final text = Theme.of(context).textTheme;
+    final where = placeWhere(hub, f);
+    final path = [
+      if (where.isNotEmpty) where,
+      if (f.folder.isNotEmpty) f.folder,
+    ].join(': ');
+    final session = hub.session(f.server);
     final header = many || !f.running
         ? ListTile(
             contentPadding: const EdgeInsets.only(left: 28, right: 12),
-            title: Text(baseName(f.folder), style: text.titleMedium),
-            subtitle: Text(f.running ? f.folder : '${f.folder}\n${f.error}'),
-            trailing: f.running ? _FolderMenu(f) : _StartButton(f.folder),
+            title: Text(placeName(hub, f), style: text.titleMedium),
+            subtitle: Text(f.running ? path : '$path\n${f.error}'),
+            trailing: f.running
+                ? _FolderMenu(f)
+                // nerdr on a machine reached through another is started
+                // there, not from here.
+                : f.machine == null && session != null
+                ? _StartButton(session, f.folder)
+                : null,
           )
         : null;
     if (!f.running || f.state == null) {
@@ -196,7 +222,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openAgent(BuildContext context, FolderState f, String id) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => AgentScreen(folder: f.folder, agentId: id),
+        builder: (_) => AgentScreen(place: f.id, agentId: id),
       ),
     );
   }
@@ -210,7 +236,12 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           for (final f in running)
             SimpleDialogOption(
-              child: Text(f.folder),
+              child: Text(
+                [
+                  placeWhere(AppScope.of(context).hub, f),
+                  f.folder,
+                ].where((s) => s.isNotEmpty).join(': '),
+              ),
               onPressed: () => Navigator.of(context).pop(f),
             ),
         ],
@@ -218,9 +249,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (folder == null || !context.mounted) return;
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => NewTabScreen(folder: folder!.folder),
-      ),
+      MaterialPageRoute<void>(builder: (_) => NewTabScreen(place: folder!.id)),
     );
   }
 }
@@ -303,6 +332,7 @@ class _Empty extends StatelessWidget {
   );
 }
 
+/// A server that is not connected, and why.
 class _LinkCard extends StatelessWidget {
   const _LinkCard(this.session);
 
@@ -310,8 +340,12 @@ class _LinkCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final server = AppScope.of(context).settings.server;
-    final where = server == null ? '' : '${server.user}@${server.address}';
+    final server = session.server;
+    final where = server == null
+        ? ''
+        : server.name.trim().isEmpty
+        ? '${server.user}@${server.address}'
+        : '${server.label} (${server.user}@${server.address})';
     return GroupCard(
       children: [
         Padding(
@@ -352,11 +386,11 @@ class _QuestionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final session = AppScope.of(context).session;
+    final hub = AppScope.of(context).hub;
     final about = q.agent.isEmpty ? null : f.find(q.agent);
     Future<void> answer(bool yes) => attempt(
       context,
-      () => session.request(f.folder, 'answer', {'question': q.id, 'yes': yes}),
+      () => hub.request(f.id, 'answer', {'question': q.id, 'yes': yes}),
     );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
@@ -429,7 +463,7 @@ class _TabTile extends StatelessWidget {
       ),
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => TabScreen(folder: f.folder, tabId: t.id),
+          builder: (_) => TabScreen(place: f.id, tabId: t.id),
         ),
       ),
     );
@@ -444,7 +478,8 @@ class _FolderMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final session = AppScope.of(context).session;
+    final hub = AppScope.of(context).hub;
+    final where = f.machine == null ? f.folder : '${f.folder} on ${f.machine}';
     return PopupMenuButton<String>(
       onSelected: (v) async {
         if (v != 'quit') return;
@@ -453,7 +488,7 @@ class _FolderMenu extends StatelessWidget {
           builder: (context) => AlertDialog(
             title: const Text('Quit nerdr?'),
             content: Text(
-              'This stops nerdr in ${f.folder}, and every agent, terminal '
+              'This stops nerdr in $where, and every agent, terminal '
               'and plugin there. The tabs are kept, and come back when '
               'nerdr is started again, from here or on the machine.',
             ),
@@ -473,7 +508,7 @@ class _FolderMenu extends StatelessWidget {
           ),
         );
         if (sure == true && context.mounted) {
-          await attempt(context, () => session.request(f.folder, 'quit'));
+          await attempt(context, () => hub.request(f.id, 'quit'));
         }
       },
       itemBuilder: (_) => const [
@@ -483,33 +518,41 @@ class _FolderMenu extends StatelessWidget {
   }
 }
 
-/// A folder with saved tabs where nerdr does not run.
+/// A folder with saved tabs where nerdr does not run, on session's
+/// machine.
 class _StoppedTile extends StatelessWidget {
-  const _StoppedTile(this.s);
+  const _StoppedTile(this.session, this.s, {required this.many});
 
+  final Session session;
   final StoppedFolder s;
+
+  /// Whether there are several servers, so the tile says whose it is.
+  final bool many;
 
   @override
   Widget build(BuildContext context) {
     final saved = s.tabs == 1 ? '1 tab saved' : '${s.tabs} tabs saved';
+    final server = many ? session.server?.label : null;
     return ListTile(
-      title: Text(baseName(s.folder)),
+      title: Text(
+        server == null ? baseName(s.folder) : '${baseName(s.folder)} · $server',
+      ),
       subtitle: Text('${s.folder}\n$saved'),
       isThreeLine: true,
-      trailing: _StartButton(s.folder),
+      trailing: _StartButton(session, s.folder),
     );
   }
 }
 
-/// Starts nerdr in a folder on the machine, its saved tabs with it.
+/// Starts nerdr in a folder on session's machine, its saved tabs with it.
 class _StartButton extends StatelessWidget {
-  const _StartButton(this.folder);
+  const _StartButton(this.session, this.folder);
 
+  final Session session;
   final String folder;
 
   @override
   Widget build(BuildContext context) {
-    final session = AppScope.of(context).session;
     if (session.starting.contains(folder)) {
       return const SizedBox.square(
         dimension: 24,

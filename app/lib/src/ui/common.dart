@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../folder_state.dart';
+import '../hub.dart';
 import '../protocol/models.dart';
 import '../session.dart';
 
@@ -24,6 +26,25 @@ Future<bool> attempt(BuildContext context, Future<void> Function() f) async {
 String baseName(String path) {
   final parts = path.split('/').where((p) => p.isNotEmpty);
   return parts.isEmpty ? path : parts.last;
+}
+
+/// Where a folder's nerdr is: its server, when the app has several, and
+/// the machine the server reaches it on, when it is another; "" for the
+/// one server's own machine.
+String placeWhere(Hub hub, FolderState f) {
+  final server = hub.sessions.length > 1
+      ? hub.session(f.server)?.server?.label
+      : null;
+  return [?server, ?f.machine].join(' › ');
+}
+
+/// A folder's name where those of several servers and machines are shown
+/// together: its last part, and where it is.
+String placeName(Hub hub, FolderState f) {
+  final name = f.folder.isEmpty ? '' : baseName(f.folder);
+  final where = placeWhere(hub, f);
+  if (where.isEmpty) return name;
+  return name.isEmpty ? where : '$name · $where';
 }
 
 /// How an agent's state is shown: the light nerdr shows for it, in the
@@ -148,23 +169,25 @@ class BranchLine extends StatelessWidget {
   }
 }
 
-/// The state of the connection, small, for the app bar.
+/// The state of a connection, or of all together, small, for the app
+/// bar.
 class LinkChip extends StatelessWidget {
-  const LinkChip(this.session, {super.key});
+  const LinkChip(this.link, {super.key, this.error});
 
-  final Session session;
+  /// The connection of session; off when there is none.
+  LinkChip.of(Session? session, {Key? key})
+    : this(session?.link ?? Link.off, key: key, error: session?.error);
+
+  final Link link;
+  final String? error;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final (icon, color, tip) = switch (session.link) {
+    final (icon, color, tip) = switch (link) {
       Link.connected => (Icons.cloud_done, Colors.green, 'Connected'),
       Link.connecting => (Icons.cloud_sync, cs.primary, 'Connecting'),
-      Link.waiting => (
-        Icons.cloud_off,
-        cs.error,
-        session.error ?? 'Not connected',
-      ),
+      Link.waiting => (Icons.cloud_off, cs.error, error ?? 'Not connected'),
       Link.off => (Icons.cloud_off, cs.outline, 'Not connected'),
     };
     return Tooltip(

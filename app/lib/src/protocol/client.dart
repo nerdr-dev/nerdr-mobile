@@ -50,6 +50,13 @@ class Event {
 
   String get name => json['event'] as String;
   String? get folder => json['folder'] as String?;
+
+  /// The machine, for an event of a nerdr on another machine than the
+  /// connector's.
+  String? get machine => switch (json['machine']) {
+    final String m when m.isNotEmpty && m != 'local' => m,
+    _ => null,
+  };
 }
 
 /// A client of the app's protocol (docs/protocol.md) over any stream of

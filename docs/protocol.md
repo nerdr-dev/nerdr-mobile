@@ -26,6 +26,27 @@ folder nerdr runs in on the machine: those nerdr runs in when the app
 connects are in the welcome, and a new one arrives later with a `folder`
 event.
 
+The app connects to several connectors at once, one on each of its
+servers. IDs mean something on their own connector only, and a folder
+of the same path on two of them is two folders.
+
+## Other machines
+
+Started with `--servers FOLDER`, the connector also follows the machines
+in `[[servers]]` of nerdr's config on its machine, through
+[`nerdr api --servers FOLDER`](https://nerdr.app/api/servers/): nerdr
+must run in `FOLDER` there, and each server take the machine's SSH key
+without a password. Each such machine is one nerdr more, in the folder
+`[[servers]]` names, and is named by its `machine`, the server's name in
+the config; its `folder` is said for showing, and is `""` until it was
+first reached. A folder of the connector's own machine has no `machine`
+(`"local"` is taken as none).
+
+So a nerdr is named by `machine` when there is one, and by `folder` when
+not: in requests, in answers to `folders`, and in events. `ports`,
+`stopped` and `start` are for the connector's own machine only, and the
+app cannot forward a port to another.
+
 ## Requests
 
 ```json
@@ -34,7 +55,8 @@ event.
 
 - `id` is any JSON value, sent back with the answer.
 - `folder` says which nerdr the request is for. It can be left out when
-  the connector serves one folder.
+  the connector serves one folder. `machine` says it is one of the
+  [other machines](#other-machines); its `folder` is then not needed.
 - The answer is `{"id":…,"result":…}` or `{"id":…,"error":"…"}`; the
   error is a sentence for people.
 - Requests are answered in the order they were sent. Events can come in
@@ -42,7 +64,7 @@ event.
 
 | `op` | Does |
 |---|---|
-| `folders` | The folders, and whether nerdr is reached in each: `[{"folder":…,"running":true,"nerdr":"v0.9.0"}]`, or `"running":false` with `error` |
+| `folders` | The folders, and whether nerdr is reached in each: `[{"folder":…,"running":true,"nerdr":"v0.9.0","key":"…"}]`, or `"running":false` with `error`; then the other machines, each with `machine`. `key` is what [notifications](#what-a-notification-carries) name it by |
 | `ports` | The TCP ports programs of the user's listen on, on loopback or every address, for a preview: `[{"port":5173,"host":"127.0.0.1","pid":4242,"process":"node","command":"node …/vite","dir":"/home/you/develop/fix-login/web","http":true}]`. `host` is where to reach it from the machine; `dir` the program's working directory, to match with a tab's; `http` whether it answered an HTTP request. Linux and macOS |
 | `stopped` | The folders with saved tabs where nerdr does not run, so it can be started there: `[{"folder":…,"tabs":3,"saved":"2026-11-22T22:52:11+01:00"}]`. With folders named to the connector, only those |
 | `start` | Starts nerdr in `folder`, which restores its saved tabs and starts their agents. Answered once nerdr runs, or with why it could not be started; a `folder` event follows when it is reached. With folders named to the connector, only in those. It can take some seconds, and requests sent meanwhile wait |
@@ -77,12 +99,13 @@ Lines with an `event` field and no `id`.
 
 | `event` | Fields | When |
 |---|---|---|
-| `folder` | `folder`, `running`, `nerdr`, `error` | nerdr in a folder was reached, or no longer is, or a folder was found. The connector keeps trying |
-| nerdr's own | as in nerdr's API, plus `folder` | `agent`, `waiting`, `tab_opened`, `tab_closed`, `tab`, `question`, `answered`, `notice`, `lost` |
+| `folder` | `folder`, `machine`, `running`, `nerdr`, `error`, `key`, `gone` | nerdr in a folder, or on another machine, was reached, or no longer is, or a folder was found. The connector keeps trying. With `gone` true, a machine left `[[servers]]` and is followed no longer: forget it |
+| nerdr's own | as in nerdr's API, plus `folder`, and `machine` for another machine | `agent`, `waiting`, `tab_opened`, `tab_closed`, `tab`, `question`, `answered`, `notice`, `lost` |
 
 To follow along: wait for a `folder` event with `running` true, ask that
 folder for `state`, and apply its events. Ask for `state` again after
-`lost`, and after a folder comes back.
+`lost`, and after a folder comes back. Another machine never sends
+`lost`: when it comes back, its `folder` event says so.
 
 ## Notifications
 
@@ -116,7 +139,9 @@ registered.
 | `push_unregister` | `device` | Forgets a device |
 | `push_devices` | | `[{"device":…,"name":…,"platform":…,"on":true}]` |
 
-These take no `folder`: a device is notified of every folder.
+These take no `folder`: a device is notified of every folder, and of
+every other machine the connector follows. Each connector gives the
+device an ID of its own, and the app keeps one for each server.
 
 ### What a notification carries
 
@@ -130,10 +155,10 @@ Each message reaches the app as data, every value a string:
 | Field | Is |
 |---|---|
 | `type` | `notify`: something needs you. `retract`: it no longer does, so take the notification away. `badge`: only the count changed |
-| `key` | Names the notification. A `notify` with the same key replaces it; a `retract` removes it |
+| `key` | Names the notification, salted as `folder` is. A `notify` with the same key replaces it; a `retract` removes it |
 | `kind` | Of a `notify`: `asks` (an agent asks on its screen), `done` (it finished) or `question` (nerdr asks, for a yes or no) |
-| `badge` | How much needs you in all: the waiting agents and nerdr's questions |
-| `folder` | The folder, not as its path but as the first 16 hex digits of the path's SHA-256 |
+| `badge` | How much needs you in all: the waiting agents and nerdr's questions. A connector counts its own; the relay sends a phone the sum of every connector that notifies it, by its push token |
+| `folder` | The folder, not as its path but as its `key`, which `folders` and the `folder` event say: the first 16 hex digits of a SHA-256 of the path, or of the machine, salted with the connector's own key, so that a folder of the same path on two connectors has two |
 | `tab_id`, `tab` | The tab and its name. A `question` has them only when it is about an agent |
 | `agent_id`, `agent_num`, `agent_kind` | The agent, as in "2:codex". A `question` has no `agent_id` |
 | `question_id`, `question_kind` | nerdr's question, as in its API |

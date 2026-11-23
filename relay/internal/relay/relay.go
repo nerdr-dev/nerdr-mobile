@@ -85,6 +85,63 @@ type Server struct {
 
 	mu      sync.Mutex
 	buckets map[string]*bucket
+	// badges is each connector's last count, by push token: one phone
+	// with servers on several connectors is told the sum of them, as
+	// the count it shows is the app's, not a connector's. Kept in memory:
+	// after a restart a connector counts again from its next message.
+	badges map[string]map[string]int
+	// tokens serializes, by push token, working out a count and sending
+	// it, so that a later count is never overtaken by an earlier one.
+	tokens map[string]*sync.Mutex
+}
+
+// lockToken holds token's messages to its device until the unlock it
+// gives.
+func (s *Server) lockToken(token string) func() {
+	s.mu.Lock()
+	if s.tokens == nil {
+		s.tokens = map[string]*sync.Mutex{}
+	}
+	l := s.tokens[token]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.tokens[token] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// badge records that connector counts n for the device with token, and
+// is what the device should show: every connector's count together.
+func (s *Server) badge(token, connector string, n int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.badges == nil {
+		s.badges = map[string]map[string]int{}
+	}
+	of := s.badges[token]
+	if of == nil {
+		of = map[string]int{}
+		s.badges[token] = of
+	}
+	of[connector] = n
+	sum := 0
+	for _, c := range of {
+		sum += c
+	}
+	return sum
+}
+
+// forgetBadge drops connector's count for token, as when its device is
+// gone or unregistered.
+func (s *Server) forgetBadge(token, connector string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.badges[token], connector)
+	if len(s.badges[token]) == 0 {
+		delete(s.badges, token)
+	}
 }
 
 func (s *Server) now() time.Time {
@@ -175,6 +232,13 @@ func (s *Server) putDevice(r *http.Request, connector string, body []byte) (any,
 	case d.Token == "" || len(d.Token) > maxToken:
 		return nil, refuse(http.StatusBadRequest, "a device has a push token")
 	}
+	// A new token is another device to the push service: the count kept
+	// for the old one is not this connector's any more.
+	if was, err := s.Store.Get(connector, []string{d.ID}); err == nil {
+		if old, ok := was[d.ID]; ok && old.Token != d.Token {
+			s.forgetBadge(old.Token, connector)
+		}
+	}
 	if err := s.Store.Put(connector, d); errors.Is(err, ErrFull) {
 		return nil, refuse(http.StatusForbidden, "the relay holds no more devices for this connector")
 	} else if err != nil {
@@ -184,7 +248,13 @@ func (s *Server) putDevice(r *http.Request, connector string, body []byte) (any,
 }
 
 func (s *Server) deleteDevice(r *http.Request, connector string, _ []byte) (any, error) {
-	return struct{}{}, s.Store.Delete(connector, r.PathValue("id"))
+	id := r.PathValue("id")
+	if ds, err := s.Store.Get(connector, []string{id}); err == nil {
+		if d, ok := ds[id]; ok {
+			s.forgetBadge(d.Token, connector)
+		}
+	}
+	return struct{}{}, s.Store.Delete(connector, id)
 }
 
 // notified is the answer to a notify.
@@ -223,11 +293,17 @@ func (s *Server) notify(r *http.Request, connector string, body []byte) (any, er
 			res.Unknown = append(res.Unknown, id)
 			continue
 		}
-		switch err := s.Sender.Send(r.Context(), d, req.Message); {
+		m := req.Message
+		unlock := s.lockToken(d.Token)
+		m.Badge = s.badge(d.Token, connector, m.Badge)
+		err := s.Sender.Send(r.Context(), d, m)
+		unlock()
+		switch {
 		case err == nil:
 			res.Sent++
 		case errors.Is(err, ErrGone):
 			res.Gone = append(res.Gone, id)
+			s.forgetBadge(d.Token, connector)
 			if err := s.Store.Delete(connector, id); err != nil {
 				return nil, err
 			}

@@ -49,6 +49,20 @@ From another machine, as the app will:
 ssh box nerdr-mobile serve
 ```
 
+The app connects to several such machines at once. It can also reach the
+machines in `[[servers]]` of nerdr's config on `box` through `box`
+alone, when the connector is started with the folder nerdr runs in
+there:
+
+```sh
+ssh box nerdr-mobile serve --servers ~/develop
+```
+
+The connector then follows those machines through
+[`nerdr api --servers`](https://nerdr.app/api/servers/) too, each a
+nerdr more, named by its machine. `watch` takes `--servers` the same
+way, so they notify too.
+
 SSH runs commands without your login shell's PATH. The connector looks
 for `nerdr` in `~/.local/bin` too; if it is somewhere else, say where
 with `--nerdr /path/to/nerdr`.
