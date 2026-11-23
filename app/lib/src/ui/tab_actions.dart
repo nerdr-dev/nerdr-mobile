@@ -5,6 +5,7 @@ import '../protocol/models.dart';
 import '../tab_close.dart';
 import 'agent.dart';
 import 'common.dart';
+import 'tab_strip.dart';
 
 /// What can be done to a tab from the app: a terminal, another agent, a
 /// review, closing it. These are ops nerdr's API gained after the rest
@@ -12,11 +13,15 @@ import 'common.dart';
 /// older nerdr answers them with "no op", which is said plainly. Their
 /// errors are sentences for people, shown as they come.
 class TabActions {
-  TabActions(this.context, this.folder, this.tab);
+  TabActions(this.context, this.folder, this.tab, {this.replace = false});
 
   final BuildContext context;
   final String folder;
   final NerdrTab tab;
+
+  /// Whether a new terminal or agent takes the place of the screen it was
+  /// started from, as switching to it in the pane strip would.
+  final bool replace;
 
   /// An older nerdr's answer, said so that the user knows what to do.
   static String explain(Object e) {
@@ -52,9 +57,10 @@ class TabActions {
     } catch (_) {}
   }
 
-  void _open(Widget screen) =>
-      Navigator.of(context)
-          .push(MaterialPageRoute<void>(builder: (_) => screen));
+  void _open(Widget screen) => replace
+      ? switchTo(context, screen)
+      : Navigator.of(context)
+            .push(MaterialPageRoute<void>(builder: (_) => screen));
 
   /// Starts another agent beside the tab's own, of a kind the user picks,
   /// with a first message if they give one, and goes to it.

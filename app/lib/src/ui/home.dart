@@ -73,6 +73,10 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context, _) {
         final folders = session.folders.values.toList();
         final running = folders.where((f) => f.running).toList();
+        final stopped = [
+          for (final s in session.stopped)
+            if (!session.folders.containsKey(s.folder)) s,
+        ];
         return Scaffold(
           appBar: AppBar(
             title: Text(
@@ -103,19 +107,26 @@ class _HomeScreenState extends State<HomeScreen> {
               session.resume();
               await Future.wait([
                 for (final f in running) session.fetch(f.folder),
+                session.listStopped(),
               ]);
             },
             child: ListView(
               padding: const EdgeInsets.only(bottom: 88),
               children: [
                 if (session.link != Link.connected) _LinkCard(session),
-                if (session.link == Link.connected && folders.isEmpty)
+                if (session.link == Link.connected &&
+                    folders.isEmpty &&
+                    stopped.isEmpty)
                   const _Empty(
                     'nerdr does not run on the machine yet. Start it in a '
                     'folder, and the folder comes here.',
                   ),
                 for (final f in folders)
                   ..._folder(context, f, many: folders.length > 1),
+                if (stopped.isNotEmpty) ...[
+                  const _Section('Not running'),
+                  for (final s in stopped) _StoppedTile(s),
+                ],
               ],
             ),
           ),
@@ -134,7 +145,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ? ListTile(
             title: Text(baseName(f.folder), style: text.titleMedium),
             subtitle: Text(f.running ? f.folder : '${f.folder}\n${f.error}'),
-            trailing: f.running ? _FolderMenu(f) : null,
+            trailing: f.running ? _FolderMenu(f) : _StartButton(f.folder),
           )
         : null;
     if (!f.running || f.state == null) {
@@ -435,8 +446,8 @@ class _FolderMenu extends StatelessWidget {
             title: const Text('Quit nerdr?'),
             content: Text(
               'This stops nerdr in ${f.folder}, and every agent, terminal '
-              'and plugin there. The tabs are kept. The app cannot start '
-              'nerdr again: that is done on the machine.',
+              'and plugin there. The tabs are kept, and come back when '
+              'nerdr is started again, from here or on the machine.',
             ),
             actions: [
               TextButton(
@@ -460,6 +471,49 @@ class _FolderMenu extends StatelessWidget {
       itemBuilder: (_) => const [
         PopupMenuItem(value: 'quit', child: Text('Quit nerdr…')),
       ],
+    );
+  }
+}
+
+/// A folder with saved tabs where nerdr does not run.
+class _StoppedTile extends StatelessWidget {
+  const _StoppedTile(this.s);
+
+  final StoppedFolder s;
+
+  @override
+  Widget build(BuildContext context) {
+    final saved = s.tabs == 1 ? '1 tab saved' : '${s.tabs} tabs saved';
+    return ListTile(
+      title: Text(baseName(s.folder)),
+      subtitle: Text('${s.folder}\n$saved'),
+      isThreeLine: true,
+      trailing: _StartButton(s.folder),
+    );
+  }
+}
+
+/// Starts nerdr in a folder on the machine, its saved tabs with it.
+class _StartButton extends StatelessWidget {
+  const _StartButton(this.folder);
+
+  final String folder;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = AppScope.of(context).session;
+    if (session.starting.contains(folder)) {
+      return const SizedBox.square(
+        dimension: 24,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      );
+    }
+    return FilledButton.tonalIcon(
+      icon: const Icon(Icons.play_arrow),
+      label: const Text('Start'),
+      onPressed: session.link == Link.connected
+          ? () => attempt(context, () => session.startNerdr(folder))
+          : null,
     );
   }
 }

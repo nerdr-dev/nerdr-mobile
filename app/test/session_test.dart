@@ -268,6 +268,51 @@ void main() {
       expect(s.folders.keys, ['/w', '/other']);
     });
 
+    test('starts nerdr in a folder with saved tabs', () async {
+      s.dial = () async {
+        final c = FakeConnector();
+        conns.add(c);
+        c.welcome([]);
+        c.answer(
+          (req) => switch (req['op']) {
+            'folders' => <dynamic>[],
+            'stopped' => [
+              {'folder': '/old', 'tabs': 2, 'saved': '2026-11-22T22:52:11Z'},
+            ],
+            'start' => () {
+              // As the connector: answered once nerdr runs, and the
+              // folder followed from then on.
+              Timer.run(
+                () => c.say({
+                  'event': 'folder',
+                  'folder': '/old',
+                  'running': true,
+                  'nerdr': 'v0.6.0',
+                }),
+              );
+              return <String, dynamic>{};
+            }(),
+            'state' => stateOf(),
+            _ => <String, dynamic>{},
+          },
+        );
+        return c;
+      };
+      s.start();
+      await pumpUntil(() => s.stopped.isNotEmpty);
+      expect(s.stopped.single.tabs, 2);
+      final reqs = <Map<String, dynamic>>[];
+      conns.last.requests.listen(reqs.add);
+      final start = s.startNerdr('/old');
+      expect(s.starting, contains('/old'));
+      await start;
+      expect(reqs.first, containsPair('op', 'start'));
+      expect(reqs.first, containsPair('folder', '/old'));
+      expect(s.starting, isEmpty);
+      expect(s.stopped, isEmpty);
+      await pumpUntil(() => s.folders['/old']?.state != null);
+    });
+
     test('connects again when the connection drops', () async {
       s.start();
       await pumpUntil(() => s.link == Link.connected);

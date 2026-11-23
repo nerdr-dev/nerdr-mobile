@@ -49,6 +49,13 @@ class Session extends ChangeNotifier {
   /// The folders, in the order they came.
   final folders = <String, FolderState>{};
 
+  /// The folders with saved tabs where nerdr does not run, and is not
+  /// among [folders]: nerdr can be started there.
+  List<StoppedFolder> stopped = const [];
+
+  /// The folders nerdr is being started in.
+  final starting = <String>{};
+
   final _notices = StreamController<Notice>.broadcast();
 
   /// nerdr's notices, as they come.
@@ -146,6 +153,7 @@ class Session extends ChangeNotifier {
       }
       notifyListeners();
       await _listFolders(c);
+      await listStopped();
       unawaited(onConnected?.call(c).catchError((_) {}));
     } catch (e) {
       final said = t?.errors ?? '';
@@ -206,7 +214,14 @@ class Session extends ChangeNotifier {
 
   void _event(Event ev) {
     if (ev.name == 'folder') {
-      _setFolder(FolderInfo.fromJson(ev.json));
+      final info = FolderInfo.fromJson(ev.json);
+      _setFolder(info);
+      if (info.running) {
+        stopped = [
+          for (final s in stopped)
+            if (s.folder != info.folder) s,
+        ];
+      }
       notifyListeners();
       return;
     }
@@ -229,6 +244,44 @@ class Session extends ChangeNotifier {
     }
     if (!f.apply(ev)) unawaited(fetch(folder));
     notifyListeners();
+  }
+
+  /// Asks the connector for the folders nerdr could be started in.
+  Future<void> listStopped() async {
+    final c = _client;
+    if (c == null) return;
+    try {
+      final list = await c.request('stopped');
+      stopped = [
+        for (final j in list as List? ?? const [])
+          if (j is Map<String, dynamic>) StoppedFolder.fromJson(j),
+      ];
+    } catch (_) {
+      // A connector from before `stopped`, or nerdr list failing: the
+      // folders it serves can still be started.
+      stopped = const [];
+    }
+    notifyListeners();
+  }
+
+  /// Starts nerdr in folder, on the machine. It is followed from then on:
+  /// a folder event says when it is reached.
+  Future<void> startNerdr(String folder) async {
+    final c = _client;
+    if (c == null) throw ConnectionClosed('Not connected.');
+    if (!starting.add(folder)) return;
+    notifyListeners();
+    try {
+      await c.request('start', {'folder': folder});
+      _folder(folder);
+      stopped = [
+        for (final s in stopped)
+          if (s.folder != folder) s,
+      ];
+    } finally {
+      starting.remove(folder);
+      notifyListeners();
+    }
   }
 
   /// Asks for folder's state afresh; true when it came. The state it

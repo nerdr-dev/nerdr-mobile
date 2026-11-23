@@ -36,6 +36,24 @@ class FolderInfo {
   );
 }
 
+/// A folder with saved tabs where nerdr does not run: the app can start
+/// it there.
+class StoppedFolder {
+  StoppedFolder({required this.folder, this.tabs = 0, this.saved});
+
+  final String folder;
+
+  /// How many tabs were saved, and when.
+  final int tabs;
+  final DateTime? saved;
+
+  factory StoppedFolder.fromJson(Map<String, dynamic> j) => StoppedFolder(
+    folder: j['folder'] as String? ?? '',
+    tabs: _int(j['tabs']),
+    saved: DateTime.tryParse(j['saved'] as String? ?? ''),
+  );
+}
+
 /// The states of an agent, as nerdr's API says them.
 abstract final class AgentStates {
   static const starting = 'starting';

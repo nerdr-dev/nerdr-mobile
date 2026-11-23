@@ -44,6 +44,8 @@ event.
 |---|---|
 | `folders` | The folders, and whether nerdr is reached in each: `[{"folder":…,"running":true,"nerdr":"v0.9.0"}]`, or `"running":false` with `error` |
 | `ports` | The TCP ports programs of the user's listen on, on loopback or every address, for a preview: `[{"port":5173,"host":"127.0.0.1","pid":4242,"process":"node","command":"node …/vite","dir":"/home/you/develop/fix-login/web","http":true}]`. `host` is where to reach it from the machine; `dir` the program's working directory, to match with a tab's; `http` whether it answered an HTTP request. Linux and macOS |
+| `stopped` | The folders with saved tabs where nerdr does not run, so it can be started there: `[{"folder":…,"tabs":3,"saved":"2026-11-22T22:52:11+01:00"}]`. With folders named to the connector, only those |
+| `start` | Starts nerdr in `folder`, which restores its saved tabs and starts their agents. Answered once nerdr runs, or with why it could not be started; a `folder` event follows when it is reached. With folders named to the connector, only in those. It can take some seconds, and requests sent meanwhile wait |
 | `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
 | anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `quit` |
 
@@ -53,10 +55,16 @@ A preview is not in the protocol: the app opens the port itself, as
 `ssh -L` does, over the SSH connection the protocol goes over, and
 shows it in a WebView. Through the relay there will be no such thing.
 
-`quit` stops the folder's nerdr and its agents. nerdr cannot be started
-again through the protocol, so the app should ask before it sends it.
-The folder then goes, with a `folder` event, until nerdr is started
-there again.
+`quit` stops the folder's nerdr and its agents, so the app should ask
+before it sends it. A `folder` event then says nerdr is no longer
+reached there, until it is started again: with `start`, or on the
+machine.
+
+The connector starts nerdr as `nerdr connect` does from another machine:
+it runs `nerdr bridge FOLDER`, which starts nerdr's core when none runs,
+with the environment of the user's login shell and, where logind would
+end it with the SSH session, in a scope of its own. With no client to pass
+on, the bridge then ends, and the core works on.
 
 What nerdr's requests take and answer, and what its events carry, is in
 [nerdr's API](https://nerdr.app/api/requests/), also as
@@ -151,7 +159,6 @@ notifications are retracted.
 - Choosing which folders, tabs or kinds notify a device.
 - Telling the app whether `watch` runs and reaches the relay.
 - Encrypting a notification for the device, so that it can say more.
-- Starting nerdr in a folder: nerdr's API is only there once nerdr runs.
 - What nerdr's API lacks: diffs, the task queue, a styled screen.
   (Closing a tab, terminals, agents and reviews came with
   nerdr-dev/nerdr#116: `close_tab`, `new_terminal`, `new_agent`,
