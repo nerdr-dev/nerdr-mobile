@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/src/protocol/client.dart';
 import 'package:mobile/src/protocol/models.dart';
 import 'package:mobile/src/ui/new_tab.dart';
 import 'package:mobile/src/ui/publish.dart';
@@ -126,5 +127,119 @@ void main() {
       }),
       'Pushed main and start, https://github.com/you/shop/pull/1 was open already.',
     );
+  });
+
+  group('the push dialog says where it goes', () {
+    final branch = Branch(repo: 'shop', branch: 'start');
+
+    Future<PublishChoice? Function()> open(
+      WidgetTester tester,
+      Future<PublishTarget> target,
+    ) async {
+      PublishChoice? got;
+      target.ignore(); // as publishBranch: the dialog hears how it went
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => got = await showDialog<PublishChoice>(
+                context: context,
+                builder: (_) => PublishDialog(branch: branch, target: target),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      await tester.pump();
+      return () => got;
+    }
+
+    FilledButton push(WidgetTester tester) =>
+        tester.widget(find.widgetWithText(FilledButton, 'Push'));
+
+    testWidgets('origin on GitHub: shown, and sent with the push', (
+      tester,
+    ) async {
+      final got = await open(
+        tester,
+        publishTarget((op, p) async {
+          expect(op, 'publish_where');
+          expect(p, {'repo': 'shop'});
+          return {'repo': 'you/shop', 'url': 'https://github.com/you/shop'};
+        }, branch),
+      );
+      expect(find.text('you/shop'), findsOneWidget);
+      expect(find.text('Private'), findsNothing);
+      await tester.tap(find.text('Push'));
+      await tester.pumpAndSettle();
+      expect(got()!.to, 'you/shop');
+    });
+
+    testWidgets('not on GitHub yet: private or public is asked', (
+      tester,
+    ) async {
+      final got = await open(tester, publishTarget((_, _) async => {}, branch));
+      expect(find.byKey(const Key('publish-target')), findsNothing);
+      await tester.tap(find.text('Public'));
+      await tester.pump();
+      await tester.tap(find.text('Push'));
+      await tester.pumpAndSettle();
+      expect(got()!.to, '');
+      expect(got()!.github, 'public');
+    });
+
+    testWidgets('not told: nothing can be pushed', (tester) async {
+      await open(
+        tester,
+        publishTarget(
+          (_, _) async => throw StateError('origin is not on github.com'),
+          branch,
+        ),
+      );
+      expect(
+        find.textContaining('origin is not on github.com'),
+        findsOneWidget,
+      );
+      expect(push(tester).onPressed, isNull);
+    });
+
+    testWidgets('a failure that only has the words of an older connector\'s: '
+        'nothing can be pushed', (tester) async {
+      for (final said in [
+        'nerdr knows no repository "no op" here',
+        '/home/you/piano opus is not a repository\'s main checkout',
+        'no op "publish_repo"',
+      ]) {
+        await tester.pumpWidget(const SizedBox());
+        await open(
+          tester,
+          publishTarget((_, _) async => throw StateError(said), branch),
+        );
+        expect(find.textContaining(said), findsOneWidget);
+        expect(push(tester).onPressed, isNull, reason: said);
+      }
+    });
+
+    testWidgets('an older connector: pushed as before, unchecked', (
+      tester,
+    ) async {
+      final got = await open(
+        tester,
+        publishTarget(
+          (_, _) async => throw RequestError(
+            'publish_where',
+            'no op "publish_where"; the ops are state',
+          ),
+          branch,
+        ),
+      );
+      expect(find.text('Private'), findsOneWidget);
+      await tester.tap(find.text('Push'));
+      await tester.pumpAndSettle();
+      expect(got()!.to, isNull);
+    });
   });
 }

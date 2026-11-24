@@ -95,8 +95,14 @@ install over it, as updates.
 3. The app makes an SSH key of its own (Ed25519, kept in the phone's
    secure storage) and shows its public half. Add that line to
    `~/.ssh/authorized_keys` on the machine.
-4. Connect. The app remembers the machine's host key the first time, and
-   refuses to connect if it changes later.
+4. Connect. The first time, the app shows the machine's host key and
+   waits: check it against the machine's own, and trust it. From then on
+   the app takes no other key, and refuses to connect if it changes.
+   On the machine, this prints its keys:
+
+   ```sh
+   for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+   ```
 
 Start nerdr in a folder on the machine, as you always do, and it shows
 up in the app. The connector serves every folder nerdr runs in, and
@@ -127,6 +133,38 @@ the connector. This needs a nerdr newer than v0.6.0.
 
 See [the app's README](app/README.md) for all it does, how speech treats
 your sound and keys, and its code.
+
+## What the phone is trusted with
+
+The phone is trusted as you are at the machine. Know what that means
+before you add its key:
+
+- **The app's SSH key is a login.** A line in `authorized_keys` lets its
+  holder run any command as you, not only the connector. Whoever has the
+  phone unlocked has that: the app has no lock of its own, so the
+  phone's lock is the lock.
+- **The connector is not a sandbox.** Through it the app opens terminals
+  and types in them, and answers agents. Naming folders to
+  `nerdr-mobile serve` chooses what is shown, not what can be done.
+- **A preview opens a port on the phone.** While a preview is shown, the
+  port of the machine it shows is reached at a port of the phone's
+  loopback, with no password. Another app on the phone could reach it
+  for that time. Preview dev servers, not things that give more away.
+- **If the phone is lost,** take its line out of `authorized_keys` on
+  each machine. A new key is made in the app's settings.
+
+The key can be held to the connector and to previews, so that it is not
+a shell by itself, with options before it in `authorized_keys`:
+
+```
+restrict,port-forwarding,permitopen="127.0.0.1:*",permitopen="[::1]:*",permitopen="localhost:*",command="~/.local/bin/nerdr-mobile serve" ssh-ed25519 AAAA… nerdr-mobile
+```
+
+SSH then runs that command whatever the app asks for, so the command
+and *Through nerdr in* of the server's settings do nothing: put
+`--servers FOLDER` and any folders in the line instead. It narrows what
+a stolen key does directly; it does not undo the point above, as the
+connector still opens terminals.
 
 ## Notifications
 

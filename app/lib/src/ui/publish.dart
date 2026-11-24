@@ -6,31 +6,77 @@ import 'common.dart';
 
 /// How a branch is to be pushed, as the dialog asks it.
 class PublishChoice {
-  const PublishChoice({this.github = 'private', this.pr = true});
+  const PublishChoice({this.github = 'private', this.pr = true, this.to});
 
   /// "private" or "public": the repository GitHub gets, if it has none.
   final String github;
 
   /// Whether a pull request of the branch is opened.
   final bool pr;
+
+  /// Where the dialog said the push goes: the owner/name on GitHub, or ""
+  /// for a repository yet to be made there. The connector refuses the
+  /// push when it would go elsewhere by then. Null when the connector
+  /// could not say.
+  final String? to;
+}
+
+/// Where a repository's pushes go, as `publish_where` says it.
+class PublishTarget {
+  const PublishTarget({this.repo = '', this.known = true});
+
+  /// The owner/name on GitHub; "" for a repository not there yet.
+  final String repo;
+
+  /// False for a connector too old to say.
+  final bool known;
+
+  factory PublishTarget.fromJson(Object? j) =>
+      PublishTarget(repo: j is Map ? j['repo'] as String? ?? '' : '');
+}
+
+/// Asks the connector where b's repository would be pushed.
+Future<PublishTarget> publishTarget(
+  Future<dynamic> Function(String op, Map<String, dynamic> params) request,
+  Branch b,
+) async {
+  try {
+    return PublishTarget.fromJson(
+      await request('publish_where', {'repo': b.repo}),
+    );
+  } catch (e) {
+    // A connector from before it could say passes the request to nerdr,
+    // which has no such op: pushed as it was then. Only that answer, as
+    // nerdr words it: any other failure can name a repository or a
+    // folder, in any words, and must not let a push go unchecked.
+    if ('$e'.startsWith('no op "publish_where"')) {
+      return const PublishTarget(known: false);
+    }
+    rethrow;
+  }
 }
 
 /// Pushes the tab's branch b, and its repository's base branch, to
 /// GitHub; a repository with no origin is first made there, with gh on
 /// the machine.
 Future<void> publishBranch(BuildContext context, String place, Branch b) async {
+  final hub = AppScope.of(context).hub;
+  // Asked once, not at each build of the dialog, which hears how it went.
+  final target = publishTarget((op, p) => hub.request(place, op, p), b)
+    ..ignore();
   final choice = await showDialog<PublishChoice>(
     context: context,
-    builder: (_) => PublishDialog(branch: b),
+    builder: (_) => PublishDialog(branch: b, target: target),
   );
   if (choice == null || !context.mounted) return;
   showError(context, 'Pushing ${b.repo}: ${b.branch}…');
   try {
-    final res = await AppScope.of(context).hub.request(place, 'publish_repo', {
+    final res = await hub.request(place, 'publish_repo', {
       'repo': b.repo,
       'branch': b.branch,
       'github': choice.github,
       'pr': choice.pr,
+      'to': ?choice.to,
     });
     if (context.mounted) showError(context, publishedText(res));
   } catch (e) {
@@ -75,12 +121,19 @@ String publishedText(Object? res) {
   return s;
 }
 
-/// Asks whether GitHub's repository is private or public, and whether a
-/// pull request is opened.
+/// Says where the push goes, and asks whether a pull request is opened,
+/// and, for a repository not on GitHub yet, whether it is private or
+/// public there.
+///
+/// Where it goes is what the repository's config says, which an agent can
+/// write: so it is shown before anything is pushed, and Push waits for it.
 class PublishDialog extends StatefulWidget {
-  const PublishDialog({super.key, required this.branch});
+  const PublishDialog({super.key, required this.branch, required this.target});
 
   final Branch branch;
+
+  /// Where the repository would be pushed, as [publishTarget] asks it.
+  final Future<PublishTarget> target;
 
   @override
   State<PublishDialog> createState() => _PublishDialogState();
@@ -89,11 +142,30 @@ class PublishDialog extends StatefulWidget {
 class _PublishDialogState extends State<PublishDialog> {
   var github = 'private';
   var pr = true;
+  PublishTarget? target;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.target.then(
+      (t) {
+        if (mounted) setState(() => target = t);
+      },
+      onError: (Object e) {
+        if (mounted) setState(() => error = '$e');
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final b = widget.branch;
-    final small = Theme.of(context).textTheme.bodySmall;
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodySmall;
+    final t = target;
+    // Made on GitHub first: not there yet, or not known to be.
+    final make = t != null && t.repo.isEmpty;
     return AlertDialog(
       title: const Text('Push to GitHub'),
       content: SingleChildScrollView(
@@ -106,19 +178,38 @@ class _PublishDialogState extends State<PublishDialog> {
               'what is committed is pushed.',
             ),
             const SizedBox(height: 16),
-            Text(
-              'If ${b.repo} is not on GitHub yet, it is made there:',
-              style: small,
-            ),
-            const SizedBox(height: 8),
-            SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'private', label: Text('Private')),
-                ButtonSegment(value: 'public', label: Text('Public')),
-              ],
-              selected: {github},
-              onSelectionChanged: (s) => setState(() => github = s.single),
-            ),
+            if (error != null)
+              Text(
+                'Where it would be pushed could not be told: $error',
+                style: TextStyle(color: theme.colorScheme.error),
+              )
+            else if (t == null)
+              const LinearProgressIndicator()
+            else if (!make) ...[
+              Text('To the repository on GitHub:', style: small),
+              const SizedBox(height: 4),
+              Text(
+                t.repo,
+                key: const Key('publish-target'),
+                style: theme.textTheme.titleMedium,
+              ),
+            ] else ...[
+              Text(
+                t.known
+                    ? '${b.repo} is not on GitHub yet. It is made there:'
+                    : 'If ${b.repo} is not on GitHub yet, it is made there:',
+                style: small,
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'private', label: Text('Private')),
+                  ButtonSegment(value: 'public', label: Text('Public')),
+                ],
+                selected: {github},
+                onSelectionChanged: (s) => setState(() => github = s.single),
+              ),
+            ],
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Open a pull request'),
@@ -134,8 +225,15 @@ class _PublishDialogState extends State<PublishDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () =>
-              Navigator.of(context).pop(PublishChoice(github: github, pr: pr)),
+          onPressed: t == null
+              ? null
+              : () => Navigator.of(context).pop(
+                  PublishChoice(
+                    github: github,
+                    pr: pr,
+                    to: t.known ? t.repo : null,
+                  ),
+                ),
           child: const Text('Push'),
         ),
       ],

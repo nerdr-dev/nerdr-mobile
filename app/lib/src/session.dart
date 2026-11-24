@@ -52,6 +52,11 @@ class Session extends ChangeNotifier {
 
   /// Why the last connection failed or ended.
   String? error;
+
+  /// The host key the server showed when none is trusted for it yet. The
+  /// session then waits, without trying again, until the user has trusted
+  /// the key and it is started anew.
+  HostKeyUnknown? untrusted;
   Welcome? welcome;
 
   /// The folders, by [FolderState.id], in the order they came.
@@ -94,6 +99,10 @@ class Session extends ChangeNotifier {
   /// to the foreground.
   void resume() {
     if (!_started) return;
+    // Waiting for a host key to be trusted: the user may come back from
+    // checking it with the dialog still open, and what it asks about
+    // must still be what is trusted.
+    if (untrusted != null) return;
     if (link == Link.waiting) {
       _failures = 0;
       _connect();
@@ -142,6 +151,7 @@ class Session extends ChangeNotifier {
     _timer = null;
     final attempt = ++_attempt;
     bool stale() => attempt != _attempt || !_started;
+    untrusted = null;
     link = Link.connecting;
     notifyListeners();
     Transport? t;
@@ -191,6 +201,14 @@ class Session extends ChangeNotifier {
       final said = t?.errors ?? '';
       if (c == null || _client != c) await t?.close();
       if (stale()) return;
+      if (e is HostKeyUnknown) {
+        // Trying again would show the same key: it waits for the user.
+        untrusted = e;
+        error = '$e';
+        link = Link.waiting;
+        notifyListeners();
+        return;
+      }
       error = said.isNotEmpty ? said : '$e';
       _retry();
     }

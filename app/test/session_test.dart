@@ -1,10 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/src/config.dart';
 import 'package:mobile/src/folder_state.dart';
 import 'package:mobile/src/protocol/client.dart';
 import 'package:mobile/src/protocol/models.dart';
 import 'package:mobile/src/session.dart';
+import 'package:mobile/src/transport.dart';
+import 'package:mobile/src/ui/settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'client_test.dart' show pumpUntil;
 import 'fake_connector.dart';
@@ -334,6 +339,70 @@ void main() {
       await pumpUntil(() => tries >= 2);
       expect(s.error, 'bash: nerdr-mobile: not found');
       expect(s.link, isNot(Link.connected));
+    });
+
+    test('a host key not trusted yet: waits for it, and does not try '
+        'again', () async {
+      var tries = 0;
+      HostKey? known;
+      final dial = s.dial;
+      s.dial = () async {
+        tries++;
+        const shown = HostKey('ssh-ed25519', 'SHA256:abc');
+        if (known != shown) throw HostKeyUnknown('box', shown);
+        return dial();
+      };
+      s.start();
+      await pumpUntil(() => s.untrusted != null);
+      expect(s.link, Link.waiting);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(tries, 1, reason: 'the same key would be shown again');
+      expect(conns, isEmpty);
+      // Back from checking the key on the machine, the dialog still open:
+      // what it asks about is still what the session waits for.
+      final asked = s.untrusted;
+      s.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(tries, 1);
+      expect(identical(s.untrusted, asked), isTrue);
+      // Trusted, as the dialog does.
+      known = s.untrusted!.key;
+      await s.restart();
+      await pumpUntil(() => s.link == Link.connected);
+      expect(s.untrusted, isNull);
+    });
+
+    test('two servers of one address: the key trusted first is never put '
+        'aside by the other', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final settings = Settings(
+        await SharedPreferences.getInstance(),
+        const FlutterSecureStorage(),
+      );
+      const first = HostKey('ssh-ed25519', 'SHA256:first');
+      const other = HostKey('ssh-ed25519', 'SHA256:other');
+      // Each shows its own key, and is refused one that is not trusted.
+      Session waiting(HostKey shows) {
+        final s = Session(() async {
+          final known = settings.hostKey('box');
+          if (known == null) throw HostKeyUnknown('box', shows);
+          throw HostKeyChanged('box', known, shows);
+        }, retries: const [Duration(seconds: 30)]);
+        addTearDown(s.stop);
+        return s..start();
+      }
+
+      final a = waiting(first), b = waiting(other);
+      await pumpUntil(() => a.untrusted != null && b.untrusted != null);
+      final askedB = b.untrusted!;
+      await trustHostKey(settings, a, a.untrusted!);
+      expect(settings.hostKey('box'), first);
+      // The other dialog was open all along, and is answered now.
+      await trustHostKey(settings, b, askedB);
+      expect(settings.hostKey('box'), first);
+      await pumpUntil(() => b.error != null && b.untrusted == null);
+      expect(b.error, contains('has changed'));
     });
 
     test('sends a request to a folder', () async {

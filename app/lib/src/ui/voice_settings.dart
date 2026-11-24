@@ -180,6 +180,10 @@ class _VoiceSettingsState extends State<VoiceSettings> {
             'URL',
             const Key('voice-url'),
             hint: 'https://api.example.com/v1',
+            helper: plainHttp(v.url)
+                ? 'Not https: the key and what you say go unencrypted. Use '
+                      'it only on a private network, such as Tailscale.'
+                : null,
             onChanged: (s) => _set(v.copyWith(url: s.trim())),
           ),
           if (provider.models.isEmpty)
@@ -267,4 +271,12 @@ class _VoiceSettingsState extends State<VoiceSettings> {
       ),
     ),
   );
+}
+
+/// Whether url is plain http to another machine: the API key and the sound
+/// would go there unencrypted.
+bool plainHttp(String url) {
+  final u = Uri.tryParse(url.trim());
+  if (u == null || u.scheme != 'http') return false;
+  return !const {'localhost', '127.0.0.1', '::1'}.contains(u.host);
 }

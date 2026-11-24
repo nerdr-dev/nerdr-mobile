@@ -32,9 +32,10 @@ flutter run
    key of its own (Ed25519, kept in the phone's secure storage) and shows
    its public half: add that line to `~/.ssh/authorized_keys` on the
    machine.
-4. The first time it connects, the app remembers the machine's host key,
-   and from then on refuses to connect if it changes. It can be forgotten
-   in the server's settings.
+4. The first time it connects, the app shows the machine's host key and
+   waits for you to check it and trust it; from then on it refuses to
+   connect if it changes. It can be forgotten in the server's settings.
+   See [what the phone is trusted with](../README.md#what-the-phone-is-trusted-with).
 
 ### Several machines
 

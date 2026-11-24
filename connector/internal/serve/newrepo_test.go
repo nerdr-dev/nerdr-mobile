@@ -25,6 +25,10 @@ func (f fakeMaker) Publish(_ context.Context, p newrepo.Publish) (newrepo.Publis
 	return newrepo.Published{Made: true, Pushed: []string{"main", p.Branch}}, nil
 }
 
+func (f fakeMaker) Where(_ context.Context, path string) (newrepo.Target, error) {
+	return newrepo.Target{Repo: "you/" + path[len(path)-4:], URL: "https://github.com/you/shop"}, nil
+}
+
 func (f fakeMaker) Make(_ context.Context, r newrepo.Request) (newrepo.Made, error) {
 	f.asked <- r
 	return newrepo.Made{Name: r.Name, Path: r.Folder + "/" + r.Name}, nil
@@ -122,6 +126,22 @@ func TestNewRepo(t *testing.T) {
 		t.Errorf("publish_repo = %v", a)
 	}
 	if p := <-published; p != (newrepo.Publish{Path: "/work/shop", Branch: "start", GitHub: "public", PR: true}) {
+		t.Errorf("published %+v", p)
+	}
+
+	// Where it would go is said first, and sent back with the push.
+	send(`{"id":6,"op":"publish_where","folder":"/work","repo":"shop"}`)
+	a = next("publish_where", answer(6))
+	if res, _ := a["result"].(map[string]any); res["repo"] != "you/shop" {
+		t.Errorf("publish_where = %v", a)
+	}
+	send(`{"id":7,"op":"publish_where","machine":"gpu","repo":"shop"}`)
+	if a := next("publish_where on gpu", answer(7)); a["error"] == nil {
+		t.Errorf("publish_where on another machine: %v", a)
+	}
+	send(`{"id":8,"op":"publish_repo","folder":"/work","repo":"shop","branch":"start","to":"you/shop"}`)
+	next("publish_repo to", answer(8))
+	if p := <-published; p != (newrepo.Publish{Path: "/work/shop", Branch: "start", CheckTo: true, To: "you/shop"}) {
 		t.Errorf("published %+v", p)
 	}
 }

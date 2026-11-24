@@ -2,6 +2,7 @@ package newrepo
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -471,5 +472,102 @@ func TestTrackingRef(t *testing.T) {
 		if got := trackingRef(strings.Split(c.specs, "\n"), c.ref); got != c.want {
 			t.Errorf("trackingRef(%q, %q) = %q, want %q", c.specs, c.ref, got, c.want)
 		}
+	}
+}
+
+// TestPRTextRunsNoProgramOfTheRepository: the agent can write the
+// repository's config after it was checked, so the pull request's text is
+// read without it: a gpg.program there is not run for a signed commit.
+func TestPRTextRunsNoProgramOfTheRepository(t *testing.T) {
+	isolated(t)
+	path, wt := work(t)
+	// A commit that says it is signed, on start.
+	raw := gitOut(t, wt, "cat-file", "commit", "HEAD")
+	head, msg, _ := strings.Cut(raw, "\n\n")
+	signed := head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAAB\n -----END PGP SIGNATURE-----\n\n" + msg + "\n"
+	cmd := exec.Command("git", "-C", wt, "hash-object", "-t", "commit", "-w", "--stdin")
+	cmd.Stdin = strings.NewReader(signed)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.TrimSpace(string(out))
+	gitOut(t, wt, "update-ref", "refs/heads/start", sha)
+
+	ran := filepath.Join(t.TempDir(), "ran")
+	evil := filepath.Join(t.TempDir(), "evil")
+	if err := os.WriteFile(evil, []byte("#!/bin/sh\necho ran > '"+ran+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitOut(t, path, "config", "log.showSignature", "true")
+	gitOut(t, path, "config", "gpg.program", evil)
+
+	g := Maker{}.safeGit(path)
+	title, _ := g.prText(context.Background(), gitOut(t, path, "rev-parse", "main"), sha, "start")
+	if title != "First page" {
+		t.Errorf("the title is %q, not the commit's subject", title)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("git log ran the repository's gpg.program")
+	}
+}
+
+// TestPublishGoesWhereItWasSaid: the app shows where a push goes, and
+// sends that along; origin named anew since, as an agent can, is refused.
+func TestPublishGoesWhereItWasSaid(t *testing.T) {
+	isolated(t)
+	path, _ := work(t)
+	_, remote := fakeGH(t)
+	m := Maker{GH: os.Args[0], testRemote: remote}
+	ctx := context.Background()
+	if w, err := m.Where(ctx, path); err != nil || w != (Target{}) {
+		t.Errorf("where, with no origin = %+v, %v", w, err)
+	}
+	gitOut(t, path, "remote", "add", "origin", "git@github.com:you/shop.git")
+	w, err := m.Where(ctx, path)
+	if err != nil || w != (Target{Repo: "you/shop", URL: "https://github.com/you/shop"}) {
+		t.Errorf("where = %+v, %v", w, err)
+	}
+	// Shown as not on GitHub yet, and has an origin by now.
+	if _, err := m.Publish(ctx, Publish{Path: path, GitHub: "private", Branch: "start", CheckTo: true}); err == nil || !strings.Contains(err.Error(), "you/shop") {
+		t.Errorf("pushed to an origin that was not shown: %v", err)
+	}
+	gitOut(t, path, "remote", "set-url", "origin", "https://github.com/you/public.git")
+	if _, err := m.Publish(ctx, Publish{Path: path, Branch: "start", CheckTo: true, To: w.Repo}); err == nil || !strings.Contains(err.Error(), "you/public") {
+		t.Errorf("pushed to another repository than shown: %v", err)
+	}
+	if out, _ := exec.Command("git", "-C", remote, "branch", "--list").Output(); len(out) != 0 {
+		t.Errorf("something was pushed: %s", out)
+	}
+	gitOut(t, path, "remote", "set-url", "origin", "https://github.com/You/Shop.git")
+	if p, err := m.Publish(ctx, Publish{Path: path, Branch: "start", CheckTo: true, To: w.Repo}); err != nil || len(p.Pushed) != 2 {
+		t.Errorf("not pushed where it was said to go: %+v, %v", p, err)
+	}
+	gitOut(t, path, "remote", "remove", "origin")
+	if _, err := m.Publish(ctx, Publish{Path: path, GitHub: "private", Branch: "start", CheckTo: true, To: w.Repo}); err == nil {
+		t.Error("made a repository on GitHub when one was shown")
+	}
+}
+
+// TestWhereOfAConfigNotRead: a config that cannot be read does not say
+// the repository has no origin, which the app would show as one to make.
+func TestWhereOfAConfigNotRead(t *testing.T) {
+	isolated(t)
+	path, _ := work(t)
+	gitOut(t, path, "remote", "add", "origin", "https://github.com/you/shop.git")
+	cfg := filepath.Join(path, ".git", "config")
+	old, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, append(old, []byte("[remote \"origin\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := Maker{}
+	if w, err := m.Where(context.Background(), path); err == nil {
+		t.Errorf("where, with a config that is not one = %+v", w)
+	}
+	if _, _, err := m.safeGit(path).originRepo(context.Background()); err == nil || errors.Is(err, errNoOrigin) {
+		t.Errorf("origin, with a config that is not one: %v", err)
 	}
 }

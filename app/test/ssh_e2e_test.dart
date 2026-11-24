@@ -36,18 +36,23 @@ void main() {
     );
   });
 
-  Future<Transport> dial() => dialSsh(
-    server,
-    key,
-    HostKeyPolicy(known: known, remember: (k) async => known = k),
-  );
+  /// Trusts the key the server first shows, as the user would after
+  /// checking it.
+  Future<Transport> dial() async {
+    try {
+      return await dialSsh(server, key, HostKeyPolicy(known: known));
+    } on HostKeyUnknown catch (e) {
+      known = e.key;
+      return dialSsh(server, key, HostKeyPolicy(known: known));
+    }
+  }
 
   test('follows nerdr over SSH, and answers', () async {
     final s = Session(dial);
     addTearDown(s.stop);
     s.start();
     await pumpUntil2(() => s.folders.values.any((f) => f.state != null));
-    expect(known, isNotNull, reason: 'the host key is remembered');
+    expect(known, isNotNull, reason: 'the host key was shown, to trust');
     final f = s.folders.values.single;
     expect(f.tabs.map((t) => t.name), containsAll(['fix-login', 'ci-cache']));
     expect(f.waiting.first.agent.label, '2:claude', reason: 'asking first');
@@ -82,6 +87,13 @@ void main() {
       'task': 'Say hello.',
     });
     await pumpUntil2(() => f.tabs.any((t) => t.name == 'from-the-phone'));
+  }, skip: skip);
+
+  test('takes no host key unseen', () async {
+    await expectLater(
+      dialSsh(server, key, HostKeyPolicy(known: null)),
+      throwsA(isA<HostKeyUnknown>()),
+    );
   }, skip: skip);
 
   test('refuses a host key that changed', () async {

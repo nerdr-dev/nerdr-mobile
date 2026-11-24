@@ -59,6 +59,7 @@ type Starter interface {
 type RepoMaker interface {
 	Make(ctx context.Context, r newrepo.Request) (newrepo.Made, error)
 	Publish(ctx context.Context, p newrepo.Publish) (newrepo.Published, error)
+	Where(ctx context.Context, path string) (newrepo.Target, error)
 }
 
 // newRepoTime is how long making a repository may take: on GitHub too,
@@ -174,7 +175,7 @@ func (s *server) handle(line []byte) reply {
 	case op == "":
 		r.Error = "the request has no op"
 		return r
-	case machine != "" && (op == "ports" || op == "stopped" || op == "start" || op == "new_repo" || op == "publish_repo"):
+	case machine != "" && (op == "ports" || op == "stopped" || op == "start" || op == "new_repo" || op == "publish_repo" || op == "publish_where"):
 		r.Error = op + " is for the connector's own machine only, not " + machine
 		return r
 	}
@@ -213,6 +214,13 @@ func (s *server) handle(line []byte) reply {
 		}
 	case "publish_repo":
 		res, err := s.publishRepo(folder, req)
+		if err != nil {
+			r.Error = err.Error()
+		} else {
+			r.Result = res
+		}
+	case "publish_where":
+		res, err := s.publishWhere(folder, req)
 		if err != nil {
 			r.Error = err.Error()
 		} else {
@@ -319,30 +327,21 @@ func (s *server) publishRepo(folder string, req map[string]json.RawMessage) (any
 	if s.cfg.Repos == nil {
 		return nil, errors.New("this connector cannot publish repositories")
 	}
-	c, err := s.fo.Client("", folder)
-	if err != nil {
-		return nil, err
-	}
-	var name string
 	p := newrepo.Publish{}
-	_ = json.Unmarshal(req["repo"], &name)
 	_ = json.Unmarshal(req["branch"], &p.Branch)
 	_ = json.Unmarshal(req["github"], &p.GitHub)
 	_ = json.Unmarshal(req["description"], &p.Description)
 	_ = json.Unmarshal(req["pr"], &p.PR)
-	res, err := c.Call("repos", map[string]json.RawMessage{})
-	if err != nil {
-		return nil, err
-	}
-	var repos []struct{ Name, Path string }
-	_ = json.Unmarshal(res, &repos)
-	for _, r := range repos {
-		if r.Name == name {
-			p.Path = r.Path
+	if to, ok := req["to"]; ok {
+		// Where the app showed the push would go.
+		if json.Unmarshal(to, &p.To) != nil {
+			return nil, errors.New("to is the repository publish_where said, or \"\"")
 		}
+		p.CheckTo = true
 	}
-	if p.Path == "" {
-		return nil, fmt.Errorf("nerdr knows no repository %q here", name)
+	var err error
+	if p.Path, err = s.repoPath(folder, req); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), newRepoTime)
 	defer cancel()
@@ -356,6 +355,44 @@ func (s *server) publishRepo(folder string, req map[string]json.RawMessage) (any
 		err = fmt.Errorf("%s, then: %w", did, err)
 	}
 	return out, err
+}
+
+// publishWhere says where publish_repo would push a repository, for the
+// app to show before it asks for it.
+func (s *server) publishWhere(folder string, req map[string]json.RawMessage) (any, error) {
+	if s.cfg.Repos == nil {
+		return nil, errors.New("this connector cannot publish repositories")
+	}
+	path, err := s.repoPath(folder, req)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.cfg.Repos.Where(ctx, path)
+}
+
+// repoPath is the main checkout of the repository req names in repo, as
+// nerdr's `repos` names it in folder.
+func (s *server) repoPath(folder string, req map[string]json.RawMessage) (string, error) {
+	c, err := s.fo.Client("", folder)
+	if err != nil {
+		return "", err
+	}
+	var name string
+	_ = json.Unmarshal(req["repo"], &name)
+	res, err := c.Call("repos", map[string]json.RawMessage{})
+	if err != nil {
+		return "", err
+	}
+	var repos []struct{ Name, Path string }
+	_ = json.Unmarshal(res, &repos)
+	for _, r := range repos {
+		if r.Name == name && r.Path != "" {
+			return r.Path, nil
+		}
+	}
+	return "", fmt.Errorf("nerdr knows no repository %q here", name)
 }
 
 // push answers the requests about the devices that are notified.

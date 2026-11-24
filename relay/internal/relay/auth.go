@@ -59,5 +59,7 @@ func verify(header, method, path string, body []byte, now time.Time) (string, er
 	if !ed25519.Verify(key, SigningString(method, path, unix, body), sig) {
 		return "", bad
 	}
-	return parts[0], nil
+	// As the key is encoded anew: base64 takes several spellings of one
+	// key, which would be several connectors.
+	return enc.EncodeToString(key), nil
 }
