@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +12,7 @@ import '../protocol/models.dart';
 import '../session.dart';
 import '../transport.dart';
 import 'common.dart';
+import 'firebase_settings.dart';
 import 'home.dart';
 import 'voice_settings.dart';
 
@@ -109,7 +111,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: screenPadding(context),
         children: [
           Text('Servers', style: text.titleMedium),
           const Text(
@@ -153,8 +155,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   List<Widget> _push(BuildContext context) {
     final scope = AppScope.of(context);
+    // A project of the user's own, for a relay of their own; iOS needs
+    // the APNs key of the app's publisher, so only the app's own.
+    final project = [
+      if (Platform.isAndroid) ...[
+        const SizedBox(height: 16),
+        const FirebaseProjectSection(),
+      ],
+    ];
     if (!scope.push.available) {
-      return [Text(scope.push.why ?? 'There are no notifications.')];
+      return [
+        Text(scope.push.why ?? 'There are no notifications.'),
+        ...project,
+      ];
     }
     final many = scope.hub.sessions.length > 1;
     return [
@@ -188,6 +201,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ..._devices(context, s),
       ],
+      ...project,
     ];
   }
 
@@ -418,7 +432,7 @@ class _ServerScreenState extends State<ServerScreen> {
         actions: [TextButton(onPressed: _save, child: const Text('Save'))],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: screenPadding(context),
         children: [
           if (widget.firstRun || server == null)
             const Padding(

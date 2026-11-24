@@ -168,10 +168,12 @@ connector still opens terminals.
 
 ## Notifications
 
-Push notifications, when an agent asks something or is done, are built
-but not yet in the released app: they need a relay run for it, which
-there is not yet. If you build the app yourself, with your own Firebase
-project, you can run them:
+Push notifications, when an agent asks something or is done, go through
+Firebase and a relay that you run yourself, with a Firebase project of
+your own: there is no relay run for others. The released Android app
+takes your project's `google-services.json` in its settings, so it need
+not be built; see [the app's README](app/README.md#notifications). Push is
+only for notifications: the rest of the app works over SSH without it.
 
 ```
 phone ◀── Firebase ◀── relay ◀── nerdr-mobile watch ◀── nerdr api ◀── nerdr
@@ -189,6 +191,12 @@ through Firebase, whose keys a connector on your machine must not hold.
   said, so an agent that asks and goes on at once is not mentioned.
 - When it no longer needs you, for example because you answered at your
   desk, the notification is taken away.
+
+In short: make a Firebase project, add an Android app to it with the
+package `app.nerdr.mobile`, download its `google-services.json` and
+import it in the app's settings, then restart the app. Generate a service
+account key for the project (Project settings → Service accounts), and
+run the relay with it and `watch` with the relay:
 
 ```sh
 cd relay && go build -o nerdr-relay ./cmd/nerdr-relay
@@ -217,7 +225,8 @@ systemctl --user enable --now nerdr-mobile
 loginctl enable-linger    # so it runs while you are not logged in
 ```
 
-Setting up Firebase for the app is in [the app's README](app/README.md#notifications).
+More on Firebase in the app, and on building it in, is in
+[the app's README](app/README.md#notifications).
 
 ## State
 

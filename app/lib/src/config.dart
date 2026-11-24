@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pinenacl/ed25519.dart' as ed25519;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'firebase_project.dart';
 import 'voice/voice_config.dart';
 
 /// Where a connector is, and how to start it. The app connects to each
@@ -291,6 +292,13 @@ class Settings {
     }
     return _prefs.setString(_devicesKey, jsonEncode(all));
   }
+
+  /// The Firebase project of the user's own, if one is chosen; null for
+  /// the one the app was built with. Android only.
+  FirebaseProject? get firebaseProject => FirebaseProject.read(_prefs);
+
+  Future<void> setFirebaseProject(FirebaseProject? p) =>
+      FirebaseProject.write(_prefs, p);
 
   /// The name the connector shows for this device.
   String get deviceName =>

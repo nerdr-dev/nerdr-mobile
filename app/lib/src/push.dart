@@ -5,8 +5,10 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'config.dart';
+import 'firebase_project.dart';
 import 'protocol/client.dart';
 
 /// The Android channel notifications are shown in, as the relay names it.
@@ -79,17 +81,30 @@ Future<void> handleData(Map<String, dynamic> data) async {
 }
 
 /// The handler of messages that come while the app is not in front. It
-/// runs on its own, without the rest of the app.
+/// runs on its own, without the rest of the app, so it reads which
+/// Firebase project to start itself.
 @pragma('vm:entry-point')
 Future<void> backgroundMessage(RemoteMessage message) async {
-  await Firebase.initializeApp();
+  final prefs = await SharedPreferences.getInstance();
+  try {
+    await startFirebase(
+      Platform.isAndroid ? FirebaseProject.read(prefs) : null,
+    );
+  } on FirebaseException {
+    // Firebase runs already in the app, with the project it was started
+    // with, and another has been chosen since: that one is used from the
+    // next start.
+    await Firebase.initializeApp();
+  }
   await _initLocal();
   await handleData(message.data);
 }
 
-/// Push notifications through Firebase. Without Firebase set up (no
-/// google-services.json or GoogleService-Info.plist), [available] is false
-/// and the rest of the app works without them.
+/// Push notifications through Firebase, with the project the user chose
+/// in the settings, or else the one the app was built with. Without
+/// either (no google-services.json or GoogleService-Info.plist in the
+/// build), [available] is false and the rest of the app works without
+/// them.
 class Push {
   Push(this.settings);
 
@@ -101,6 +116,15 @@ class Push {
   String? why;
 
   String? token;
+
+  /// The project Firebase was started with: the user's own, or null for
+  /// the one the app was built with. Another chosen since is used from
+  /// the next start of the app.
+  FirebaseProject? project;
+
+  /// Whether Firebase started, and with which project ID.
+  bool started = false;
+  String? projectId;
 
   /// Called when Firebase gives a new token, to register it.
   void Function()? onToken;
@@ -120,12 +144,19 @@ class Push {
   }
 
   Future<void> init() async {
+    project = Platform.isAndroid ? settings.firebaseProject : null;
     try {
-      await Firebase.initializeApp();
+      projectId = (await startFirebase(project)).options.projectId;
+      started = true;
     } catch (e) {
-      why =
-          'Firebase is not set up in this build of the app, so there are no '
-          'notifications. See app/README.md.';
+      why = project != null
+          ? 'Firebase could not be started with the project '
+                '${project!.projectId}: $e'
+          : Platform.isAndroid
+          ? 'This build of the app has no Firebase project, so there are no '
+                'notifications until you import one of your own below.'
+          : 'Firebase is not set up in this build of the app, so there are '
+                'no notifications. See app/README.md.';
       return;
     }
     available = true;
