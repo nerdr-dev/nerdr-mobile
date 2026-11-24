@@ -41,7 +41,10 @@ these are not known to work:
 1. Make a project in the [Firebase console](https://console.firebase.google.com/)
    and add the Android and the iOS app to it.
 2. For iOS: in an Apple developer account, make an APNs authentication
-   key, and upload it under Project settings, Cloud Messaging.
+   key, and upload it under Project settings, Cloud Messaging. The iOS
+   app has notifications turned off for now, so it registers no device
+   and the relay sends nothing to iPhones; see
+   [the app's README](../app/README.md#ios).
 3. Under Project settings, Service accounts, generate a private key.
    That file is `--fcm`. Keep it on the relay only.
 

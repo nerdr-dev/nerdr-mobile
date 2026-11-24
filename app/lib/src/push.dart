@@ -120,6 +120,13 @@ class Push {
   }
 
   Future<void> init() async {
+    if (Platform.isIOS) {
+      // The first iOS app has no notifications: they need an Apple
+      // developer account, APNs and Firebase, and they are not tried yet.
+      // See app/README.md.
+      why = 'Notifications are not in the iOS app yet.';
+      return;
+    }
     try {
       await Firebase.initializeApp();
     } catch (e) {

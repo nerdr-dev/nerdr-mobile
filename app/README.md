@@ -6,14 +6,43 @@ speech, say yes or no to nerdr, and start new tabs. It speaks [the app's
 protocol](../docs/protocol.md) with the connector, over SSH, and nothing
 else: never nerdr's API, and never the relay.
 
-Android is built and tried first. iOS is written, but not built yet: that
-needs a Mac, or a build in the cloud such as Codemagic, and TestFlight.
+Android is built and tried first. iOS is built in CI, on macOS, without
+signing, and the release has it as an unsigned IPA; it has not been tried
+on an iPhone yet, and has no notifications (see [iOS](#ios)).
 
 ```sh
 flutter test
 flutter build apk --debug
+flutter build ios --no-codesign   # on a Mac
 flutter run
 ```
+
+## iOS
+
+The iOS app is the same app, without notifications for now:
+`lib/src/push.dart` does not start Firebase on iOS, and the settings say
+so. `ios/Runner/Runner.entitlements` asks for nothing, so a free Apple
+ID can sign it. To run it on an iPhone:
+
+- From a Mac: open `ios/Runner.xcworkspace`, pick your team under
+  *Signing & Capabilities* (and a bundle ID of your own, if
+  `app.nerdr.mobile` is taken in your account), and `flutter run
+  --release` with the phone plugged in. Turn on Developer Mode on the
+  phone when it asks.
+- Without a Mac: sign `nerdr-mobile-unsigned.ipa` from the release with
+  your Apple ID, in a tool such as Sideloadly or AltStore. With a free
+  Apple ID the app stops starting after 7 days, until signed again.
+
+On iOS, a machine on the local network (not Tailscale) needs the app to
+be let reach the local network, which iOS asks about the first time.
+Previews are let through on plain HTTP to the phone's loopback only
+(`NSAllowsLocalNetworking`).
+
+Later: TestFlight and notifications, which both need a paid Apple
+developer account. For notifications, put back `aps-environment` in the
+entitlements and `remote-notification` in `UIBackgroundModes` in
+`Info.plist`, take away the iOS check in `push.dart`, and set up Firebase
+as below.
 
 ## Setting it up
 
@@ -160,8 +189,8 @@ when given an sshd that takes the test's key; see the test for how.
 
 ## Notifications
 
-Push comes through Firebase Cloud Messaging, on Android and iOS, from the
-relay; see [the protocol](../docs/protocol.md#notifications). Firebase is
+Push comes through Firebase Cloud Messaging, on Android (and later
+iOS, which has none yet: see [iOS](#ios)), from the relay; see [the protocol](../docs/protocol.md#notifications). Firebase is
 not in the repository, and the app builds and runs without it, with no
 notifications. To set it up:
 
@@ -172,8 +201,8 @@ notifications. To set it up:
    `GoogleService-Info.plist` in `ios/Runner/` (and add it to the Runner
    target in Xcode). Both are ignored by git.
 3. For iOS, upload an APNs key to Firebase, and turn on the Push
-   Notifications capability; `ios/Runner/Runner.entitlements` asks for
-   it.
+   Notifications capability, after doing what [iOS](#ios) says to
+   bring notifications back.
 4. Run the relay with the service account key, and `nerdr-mobile watch`
    with `--relay`: see [the relay](../relay/README.md).
 
@@ -209,7 +238,7 @@ so none of this is known to work:
   woken at all, and the native channel the Dart side calls is registered
   only in the app's own engine;
 - the count on Android, which comes with each notification only;
-- iOS at all: it has not been built.
+- notifications on iOS at all: the iOS app has them turned off.
 
 The app cannot tell whether `watch` runs and reaches the relay, so it
 never says notifications work, only whether this device is registered.
