@@ -82,6 +82,20 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   var _wrap = false;
   var _visible = true;
 
+  /// Whether the program keeps its history itself, on the alternate
+  /// screen, and takes the wheel: a swipe past the end of the text then
+  /// scrolls it, with `scroll`. False too with a nerdr without `scroll`.
+  var _wheel = false, _noScroll = false;
+
+  /// What a swipe past the end has moved, in pixels, not yet sent as
+  /// wheel steps (up positive); whether a `scroll` is on its way; and
+  /// until when the screen says it scrolls the agent's own view.
+  var _swiped = 0.0, _scrollOnWay = false, _scrolling = false;
+  Timer? _scrolled;
+
+  /// Whether a read came while one was on its way, to be done after it.
+  var _readAgain = false;
+
   /// The screen's size in cells, as laid out now; and the size claimed
   /// in nerdr, from when `view` is sent, until `unview` is or it fails.
   (int, int)? _cells, _claimed;
@@ -174,6 +188,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     _timer?.cancel();
     _viewTimer?.cancel();
     _viewSoon?.cancel();
+    _scrolled?.cancel();
     _over?.removeStatusListener(_coveredChanged);
     _visible = false;
     _view();
@@ -192,9 +207,11 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _read() async {
-    if (_reading ||
-        !_visible ||
-        hub.sessionOf(widget.place)?.link != Link.connected) {
+    if (_reading) {
+      _readAgain = true;
+      return;
+    }
+    if (!_visible || hub.sessionOf(widget.place)?.link != Link.connected) {
       return;
     }
     _reading = true;
@@ -203,8 +220,13 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
         'target': target,
         'lines': lines,
       });
-      final t = (res as Map?)?['text'] as String? ?? '';
+      final map = res as Map?;
+      final t = map?['text'] as String? ?? '';
+      // Told on every read: the program goes to the alternate screen and
+      // back with the text unchanged. A nerdr without them says neither.
+      final wheel = !_noScroll && map?['alt'] == true && map?['wheel'] == true;
       if (!mounted) return;
+      if (wheel != _wheel) setState(() => _wheel = wheel);
       if (t != text || error != null) {
         setState(() {
           text = t;
@@ -222,8 +244,61 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
       if (mounted) setState(() => error = '$e');
     } finally {
       _reading = false;
+      if (_readAgain) {
+        _readAgain = false;
+        unawaited(_read());
+      }
     }
   }
+
+  /// A swipe past the top or the bottom of the text, overscroll pixels
+  /// of it (negative past the top): with a program that keeps its own
+  /// history, it scrolls that, a wheel step for each line swiped.
+  bool _overscrolled(OverscrollNotification n) {
+    if (!_wheel || n.metrics.axis != Axis.vertical || n.dragDetails == null) {
+      return false;
+    }
+    _swiped -= n.overscroll;
+    _sendScroll();
+    return false;
+  }
+
+  /// Sends what was swiped as whole wheel steps, one `scroll` at a time:
+  /// what is swiped meanwhile goes with the next.
+  Future<void> _sendScroll() async {
+    final line = _lineHeight;
+    final steps = (_swiped / line).truncate().clamp(-scrollMax, scrollMax);
+    if (_scrollOnWay || steps == 0) return;
+    _swiped -= steps * line;
+    _scrollOnWay = true;
+    _scrolled?.cancel();
+    if (!_scrolling) setState(() => _scrolling = true);
+    try {
+      await hub.request(widget.place, 'scroll', {
+        'target': target,
+        'lines': steps,
+      });
+      unawaited(_read());
+    } catch (e) {
+      // Not to be scrolled after all: until a read says it is again.
+      if ('$e'.contains('no op')) _noScroll = true;
+      _swiped = 0;
+      if (mounted) setState(() => _wheel = false);
+    } finally {
+      _scrollOnWay = false;
+    }
+    if (!mounted) return;
+    _scrolled = Timer(const Duration(milliseconds: 800), () {
+      if (mounted) setState(() => _scrolling = false);
+    });
+    if (_wheel) unawaited(_sendScroll());
+  }
+
+  /// The most wheel steps sent at once.
+  static const scrollMax = 20;
+
+  /// The height of a line of the screen, as last laid out.
+  var _lineHeight = fontSize * lineHeight;
 
   /// Brings the claim on the pane's size in nerdr in line with the
   /// screen: shown here, it claims [_cells], so that the program draws for
@@ -286,6 +361,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     )..layout();
     final cell = painter.width / 20, line = painter.height;
     painter.dispose();
+    _lineHeight = line;
     final h = height + keyboard;
     return (
       ((width - 2 * padding) / cell).floor().clamp(20, 500),
@@ -547,22 +623,50 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     final t = text;
     if (t == null) return const Center(child: CircularProgressIndicator());
     final body = SelectableText(t, style: _style(context));
+    final cs = Theme.of(context).colorScheme;
     return Container(
-      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      color: cs.surfaceContainerLowest,
       width: double.infinity,
-      child: Scrollbar(
-        controller: scroll,
-        child: SingleChildScrollView(
-          controller: scroll,
-          padding: const EdgeInsets.all(padding),
-          child: _wrap
-              ? body
-              : SingleChildScrollView(
-                  controller: across,
-                  scrollDirection: Axis.horizontal,
-                  child: body,
+      child: Stack(
+        children: [
+          NotificationListener<OverscrollNotification>(
+            onNotification: _overscrolled,
+            child: Scrollbar(
+              controller: scroll,
+              child: SingleChildScrollView(
+                controller: scroll,
+                // A swipe past the end is told as overscroll, as the
+                // clamping physics tell it, even with text that fits.
+                physics: _wheel
+                    ? const AlwaysScrollableScrollPhysics(
+                        parent: ClampingScrollPhysics(),
+                      )
+                    : null,
+                padding: const EdgeInsets.all(padding),
+                child: _wrap
+                    ? body
+                    : SingleChildScrollView(
+                        controller: across,
+                        scrollDirection: Axis.horizontal,
+                        child: body,
+                      ),
+              ),
+            ),
+          ),
+          if (_scrolling)
+            Positioned(
+              top: 8,
+              right: 8,
+              child: IgnorePointer(
+                child: Chip(
+                  avatar: const Icon(Icons.swap_vert, size: 16),
+                  label: const Text('Scrolling the agent'),
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: cs.secondaryContainer,
                 ),
-        ),
+              ),
+            ),
+        ],
       ),
     );
   }
