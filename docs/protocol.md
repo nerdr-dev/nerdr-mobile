@@ -69,9 +69,20 @@ app cannot forward a port to another.
 | `stopped` | The folders with saved tabs where nerdr does not run, so it can be started there: `[{"folder":…,"tabs":3,"saved":"2026-11-22T22:52:11+01:00"}]`. With folders named to the connector, only those |
 | `start` | Starts nerdr in `folder`, which restores its saved tabs and starts their agents. Answered once nerdr runs, or with why it could not be started; a `folder` event follows when it is reached. With folders named to the connector, only in those. It can take some seconds, and requests sent meanwhile wait |
 | `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
-| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `quit` |
+| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `view`, `unview`, `quit` |
 
 `subscribe` is refused: the connector subscribes to every folder itself.
+
+`view` says how big the app's screen of a pane is, `{"target":…,"cols":C,"rows":R}`,
+so that its program draws for that size while the app is the one that
+used the pane last, the TUI and other apps being others. Each app has a
+connector, and with it a connection to nerdr, of its own, so nerdr tells
+them apart. The app sends it when it shows a pane and when the size
+changes, and again every 20 seconds while it shows it: a claim not
+renewed lapses, as one of a phone that went to sleep must. `unview`
+`{"target":…}` lets go of it, when the app leaves the pane or goes to
+the background. A nerdr without them answers `no op "view"`, and the app
+shows the pane in the size it has.
 
 A preview is not in the protocol: the app opens the port itself, as
 `ssh -L` does, over the SSH connection the protocol goes over, and
