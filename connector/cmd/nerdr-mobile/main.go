@@ -35,6 +35,7 @@ import (
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/newrepo"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/serve"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/starter"
@@ -115,7 +116,7 @@ func main() {
 	case err != nil:
 	case os.Args[1] == "serve":
 		err = serve.Run(ctx, serve.Config{Version: version, Config: cfg, Push: &devices,
-			Starter: starter.Nerdr{Program: program}, Salt: salt}, os.Stdin, os.Stdout)
+			Starter: starter.Nerdr{Program: program}, Repos: newrepo.Maker{}, Salt: salt}, os.Stdin, os.Stdout)
 	default:
 		// Without a relay to send them to phones, the messages are
 		// printed.

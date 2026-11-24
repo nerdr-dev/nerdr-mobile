@@ -47,6 +47,8 @@ func fakeNerdr() {
 			fmt.Println(`{"event":"notice","text":"hello"}`)
 		case "state":
 			fmt.Printf(`{"id":%s,"result":{"root":"/work","tabs":[]}}`+"\n", req.ID)
+		case "repos":
+			fmt.Printf(`{"id":%s,"result":[{"name":"shop","path":"/work/shop"}]}`+"\n", req.ID)
 		case "quit":
 			os.Exit(0) // as nerdr can: closed before the answer
 		default:

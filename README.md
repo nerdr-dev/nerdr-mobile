@@ -28,6 +28,12 @@ If you do not use nerdr yet, [start there](https://nerdr.app/start/install/).
 - **Tabs**: their agents, branches, pull requests and CI. Start a new tab,
   open a terminal or another agent in one, have an agent's work reviewed,
   close a tab, wake one that sleeps.
+- **A new repository**, from the phone: made on the machine with a first
+  commit, then a tab in it with an agent on its first task. Say it is a
+  web app, and the agent starts its dev server for a preview. When you
+  like it, push its branch to GitHub from the tab, which makes the
+  repository there first (with `gh` on the machine) and can open a pull
+  request.
 - **Previews** of a dev server on the machine, forwarded over the SSH
   connection and shown in the app. No port is opened.
 - **Speech**: hold the microphone and talk to an agent, with the phone's

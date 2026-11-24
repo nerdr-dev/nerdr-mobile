@@ -1,0 +1,172 @@
+// Package newrepo makes a new repository in a folder nerdr runs in, so a
+// tab can be made in it at once: a git repository with a first commit,
+// and, if asked, a repository on GitHub it is pushed to, made with gh.
+//
+// nerdr finds the repositories right under its folder each time it is
+// asked, so one made here is among them from then on.
+package newrepo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// Request is a repository to make.
+type Request struct {
+	// Folder is nerdr's folder, which the repository is made in.
+	Folder string
+	// Name is the repository's, and its folder's.
+	Name string
+	// GitHub is "private" or "public" for a repository on GitHub too, ""
+	// for none.
+	GitHub string
+	// Description goes in the README, and on GitHub.
+	Description string
+}
+
+// Made is the repository made.
+type Made struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	// URL is the repository's on GitHub, when one was made.
+	URL string `json:"url,omitempty"`
+	// GitHubError says why no repository was made on GitHub, or it was
+	// not pushed to, when one was asked for. The repository on the
+	// machine is made all the same.
+	GitHubError string `json:"github_error,omitempty"`
+}
+
+// Maker makes repositories with git, and gh for GitHub.
+type Maker struct {
+	// Git and GH are the programs; "" looks for them.
+	Git, GH string
+	// testRemote is where the tests' pushes go, a folder, in the place of
+	// GitHub; and transports allow it.
+	testRemote string
+}
+
+var nameOK = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+// Make makes the repository r asks for.
+func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
+	switch {
+	case !nameOK.MatchString(r.Name) || strings.HasSuffix(r.Name, ".git"):
+		return Made{}, errors.New("a repository's name is letters, digits, '.', '-' and '_', and does not start with '.' or '-'")
+	case r.GitHub != "" && r.GitHub != "private" && r.GitHub != "public":
+		return Made{}, errors.New(`github is "private", "public" or left out`)
+	case !filepath.IsAbs(r.Folder):
+		return Made{}, errors.New("say which folder to make the repository in")
+	}
+	if st, err := os.Stat(r.Folder); err != nil || !st.IsDir() {
+		return Made{}, fmt.Errorf("there is no folder %s", r.Folder)
+	}
+	if _, err := os.Stat(filepath.Join(r.Folder, ".git")); err == nil {
+		// nerdr started in a repository: one made in it would be inside.
+		return Made{}, fmt.Errorf("%s is a repository itself: nerdr finds new ones only in a folder of repositories", r.Folder)
+	}
+	path := filepath.Join(r.Folder, r.Name)
+	if _, err := os.Lstat(path); err == nil {
+		return Made{}, fmt.Errorf("%s is there already", path)
+	}
+	git := m.Git
+	if git == "" {
+		git = find("git")
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		return Made{}, err
+	}
+	if err := m.first(ctx, git, path, r); err != nil {
+		// Only what was just made here is taken away.
+		_ = os.RemoveAll(path)
+		return Made{}, err
+	}
+	made := Made{Name: r.Name, Path: path}
+	if r.GitHub != "" {
+		made.URL, made.GitHubError = m.github(ctx, path, r)
+	}
+	return made, nil
+}
+
+// first makes path a repository on main, with a README as its first
+// commit: a tab's branch is made from a commit.
+func (m Maker) first(ctx context.Context, git, path string, r Request) error {
+	readme := "# " + r.Name + "\n"
+	if d := strings.TrimSpace(r.Description); d != "" {
+		readme += "\n" + d + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(path, "README.md"), []byte(readme), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "--quiet"},
+		// As init -b main, which git before 2.28 does not know.
+		{"symbolic-ref", "HEAD", "refs/heads/main"},
+		{"add", "README.md"},
+		{"commit", "--quiet", "-m", "First commit"},
+	} {
+		if _, err := run(ctx, path, git, args...); err != nil {
+			return fmt.Errorf("git %s: %w", args[0], err)
+		}
+	}
+	return nil
+}
+
+// github makes the repository on GitHub with gh, as origin, and pushes
+// main to it. It says the repository's URL, or why it is not there.
+func (m Maker) github(ctx context.Context, path string, r Request) (url, why string) {
+	p, err := m.Publish(ctx, Publish{Path: path, Name: r.Name, GitHub: r.GitHub, Description: r.Description})
+	if err != nil {
+		return p.URL, err.Error()
+	}
+	return p.URL, ""
+}
+
+func firstLine(s string) string {
+	l, _, _ := strings.Cut(s, "\n")
+	return strings.TrimSpace(l)
+}
+
+// run runs program in dir, and is its output, or an error with the first
+// line it wrote on stderr.
+func run(ctx context.Context, dir, program string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Dir = dir
+	// No program may wait for a password or an editor nobody sees.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1", "GIT_EDITOR=true")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			l, _, _ := strings.Cut(msg, "\n")
+			return out, errors.New(l)
+		}
+		return out, err
+	}
+	return out, nil
+}
+
+// find is where program is: SSH runs commands without the login shell's
+// PATH, so the usual places are looked in too.
+func find(program string) string {
+	if _, err := exec.LookPath(program); err == nil {
+		return program
+	}
+	dirs := []string{"/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin"}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append([]string{filepath.Join(home, ".local", "bin"), filepath.Join(home, "bin")}, dirs...)
+	}
+	for _, d := range dirs {
+		p := filepath.Join(d, program)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return program
+}

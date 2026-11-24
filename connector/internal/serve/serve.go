@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/follow"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/newrepo"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/ports"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/starter"
@@ -39,6 +41,8 @@ type Config struct {
 	// Starter starts nerdr in a folder, and lists those it could be
 	// started in; nil if nerdr cannot be started.
 	Starter Starter
+	// Repos makes new repositories; nil if none can be made.
+	Repos RepoMaker
 	// Salt is mixed into each nerdr's key, so that two connectors give
 	// the same folder different ones: the connector's, push.Salt.
 	Salt string
@@ -49,6 +53,17 @@ type Starter interface {
 	Stopped(ctx context.Context) ([]starter.Stopped, error)
 	Start(ctx context.Context, folder string) error
 }
+
+// RepoMaker makes a new repository in a folder nerdr runs in, and has
+// one on GitHub.
+type RepoMaker interface {
+	Make(ctx context.Context, r newrepo.Request) (newrepo.Made, error)
+	Publish(ctx context.Context, p newrepo.Publish) (newrepo.Published, error)
+}
+
+// newRepoTime is how long making a repository may take: on GitHub too,
+// and pushed there.
+const newRepoTime = 90 * time.Second
 
 // startTime is how long starting nerdr may take: the login shell asked
 // for its environment, and the core started.
@@ -159,7 +174,7 @@ func (s *server) handle(line []byte) reply {
 	case op == "":
 		r.Error = "the request has no op"
 		return r
-	case machine != "" && (op == "ports" || op == "stopped" || op == "start"):
+	case machine != "" && (op == "ports" || op == "stopped" || op == "start" || op == "new_repo" || op == "publish_repo"):
 		r.Error = op + " is for the connector's own machine only, not " + machine
 		return r
 	}
@@ -190,6 +205,18 @@ func (s *server) handle(line []byte) reply {
 			r.Error = err.Error()
 		} else {
 			r.Result = struct{}{}
+		}
+	case "new_repo":
+		res, err := s.newRepo(folder, req)
+		if r.Result = res; err != nil {
+			r.Result, r.Error = nil, err.Error()
+		}
+	case "publish_repo":
+		res, err := s.publishRepo(folder, req)
+		if err != nil {
+			r.Error = err.Error()
+		} else {
+			r.Result = res
 		}
 	case "push_devices", "push_register", "push_set", "push_unregister":
 		res, err := s.push(op, req)
@@ -261,6 +288,74 @@ func (s *server) start(folder string) error {
 	}
 	s.fo.Add(folder)
 	return nil
+}
+
+// newRepo makes a repository in folder, where nerdr runs and is reached,
+// for a tab to be made in.
+func (s *server) newRepo(folder string, req map[string]json.RawMessage) (any, error) {
+	if s.cfg.Repos == nil {
+		return nil, errors.New("this connector cannot make repositories")
+	}
+	if folder == "" {
+		if fs := s.fo.Folders(); len(fs) == 1 {
+			folder = fs[0]
+		}
+	}
+	if _, err := s.fo.Client("", folder); err != nil {
+		return nil, err
+	}
+	r := newrepo.Request{Folder: folder}
+	_ = json.Unmarshal(req["name"], &r.Name)
+	_ = json.Unmarshal(req["github"], &r.GitHub)
+	_ = json.Unmarshal(req["description"], &r.Description)
+	ctx, cancel := context.WithTimeout(context.Background(), newRepoTime)
+	defer cancel()
+	return s.cfg.Repos.Make(ctx, r)
+}
+
+// publishRepo has a repository nerdr knows in folder, named as `repos`
+// names it, on GitHub, with its base branch and a tab's branch pushed.
+func (s *server) publishRepo(folder string, req map[string]json.RawMessage) (any, error) {
+	if s.cfg.Repos == nil {
+		return nil, errors.New("this connector cannot publish repositories")
+	}
+	c, err := s.fo.Client("", folder)
+	if err != nil {
+		return nil, err
+	}
+	var name string
+	p := newrepo.Publish{}
+	_ = json.Unmarshal(req["repo"], &name)
+	_ = json.Unmarshal(req["branch"], &p.Branch)
+	_ = json.Unmarshal(req["github"], &p.GitHub)
+	_ = json.Unmarshal(req["description"], &p.Description)
+	_ = json.Unmarshal(req["pr"], &p.PR)
+	res, err := c.Call("repos", map[string]json.RawMessage{})
+	if err != nil {
+		return nil, err
+	}
+	var repos []struct{ Name, Path string }
+	_ = json.Unmarshal(res, &repos)
+	for _, r := range repos {
+		if r.Name == name {
+			p.Path = r.Path
+		}
+	}
+	if p.Path == "" {
+		return nil, fmt.Errorf("nerdr knows no repository %q here", name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), newRepoTime)
+	defer cancel()
+	out, err := s.cfg.Repos.Publish(ctx, p)
+	if err != nil && (out.Made || len(out.Pushed) > 0) {
+		// Say what was done before it failed.
+		did := "made on GitHub"
+		if !out.Made {
+			did = "pushed " + strings.Join(out.Pushed, ", ")
+		}
+		err = fmt.Errorf("%s, then: %w", did, err)
+	}
+	return out, err
 }
 
 // push answers the requests about the devices that are notified.
