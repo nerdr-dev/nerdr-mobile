@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -60,6 +61,13 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   static const every = Duration(milliseconds: 1000);
   static const lines = 150;
 
+  /// How often nerdr is told again that the screen is still shown here:
+  /// a claim on the pane's size that is not renewed lapses in nerdr.
+  static const viewEvery = Duration(seconds: 20);
+
+  /// The text of the screen, its size in cells measured from.
+  static const fontSize = 11.5, lineHeight = 1.25, padding = 8.0;
+
   late final Hub hub;
   late final DictationFactory _dictation;
   final input = TextEditingController();
@@ -74,6 +82,23 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   var _wrap = false;
   var _visible = true;
 
+  /// The screen's size in cells, as laid out now; and the size claimed
+  /// in nerdr, from when `view` is sent, until `unview` is or it fails.
+  (int, int)? _cells, _claimed;
+
+  /// Counts the claims and lets go sent, so that the answer to an older
+  /// one does not undo what came after it.
+  var _claims = 0;
+
+  /// Whether this nerdr has no `view`; and whether a page is over this one.
+  var _noView = false, _covered = false;
+
+  /// The nerdr reached at the last tick: the connection, and the nerdr
+  /// it reaches; null when not reached.
+  Object? _reached;
+  Timer? _viewTimer, _viewSoon;
+  Animation<double>? _over;
+
   String get target => widget.agentId ?? widget.terminal!.id;
 
   @override
@@ -87,24 +112,71 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
       if (!scroll.hasClients) return;
       _follow = scroll.position.pixels >= scroll.position.maxScrollExtent - 24;
     });
+    _reached = _nerdr();
     _seen();
     _read();
-    _timer = Timer.periodic(every, (_) => _read());
+    _timer = Timer.periodic(every, (_) => _tick());
+    _viewTimer = Timer.periodic(viewEvery, (_) => _view(renew: true));
+  }
+
+  /// Follows whether a page is pushed over this one: its own route's
+  /// secondary animation, which a dialog or menu over it leaves alone.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final over = ModalRoute.of(context)?.secondaryAnimation;
+    if (over == _over) return;
+    _over?.removeStatusListener(_coveredChanged);
+    _over = over?..addStatusListener(_coveredChanged);
+  }
+
+  void _coveredChanged(AnimationStatus status) {
+    final covered = status == AnimationStatus.completed;
+    if (covered == _covered) return;
+    _covered = covered;
+    _view();
+  }
+
+  /// The nerdr reached now, as told apart from one reached before: over
+  /// another connection, or another run or version of it.
+  Object? _nerdr() {
+    final s = hub.sessionOf(widget.place), f = hub.folders[widget.place];
+    if (s?.link != Link.connected || f == null || !f.running) return null;
+    return (s!.client, f.nerdr);
+  }
+
+  void _tick() {
+    _read();
+    // Another nerdr, or another connection to it, has not the claim, and
+    // perhaps has view.
+    final now = _nerdr();
+    if (now != null && now != _reached) {
+      _noView = false;
+      _view(renew: true);
+    }
+    _reached = now;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final was = _visible;
     _visible = state == AppLifecycleState.resumed;
     if (_visible) {
       _seen();
       _read();
     }
+    if (was != _visible) _view();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _viewTimer?.cancel();
+    _viewSoon?.cancel();
+    _over?.removeStatusListener(_coveredChanged);
+    _visible = false;
+    _view();
     input.dispose();
     scroll.dispose();
     across.dispose();
@@ -152,6 +224,96 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
       _reading = false;
     }
   }
+
+  /// Brings the claim on the pane's size in nerdr in line with the
+  /// screen: shown here, it claims [_cells], so that the program draws for
+  /// it while this is the screen last used; left, under another page or
+  /// in the background, it lets go. renew claims again what is claimed,
+  /// to keep it from lapsing, or what failed to be. An older nerdr has no
+  /// `view`: then the screen is shown in the size the pane has.
+  void _view({bool renew = false}) {
+    if (_noView) return;
+    if (!_visible || _covered || !mounted) {
+      if (_claimed == null) return;
+      _claimed = null;
+      _claims++;
+      hub
+          .request(widget.place, 'unview', {'target': target})
+          .catchError((_) => null);
+      return;
+    }
+    final cells = _cells;
+    if (cells == null ||
+        (!renew && cells == _claimed) ||
+        hub.sessionOf(widget.place)?.link != Link.connected) {
+      return;
+    }
+    // Claimed from now: a let go sent before the answer comes must be
+    // sent all the same, as nerdr may have taken the size already.
+    final fresh = cells != _claimed;
+    _claimed = cells;
+    final claim = ++_claims;
+    if (fresh) _follow = true;
+    hub
+        .request(widget.place, 'view', {
+          'target': target,
+          'cols': cells.$1,
+          'rows': cells.$2,
+        })
+        .catchError((Object e) {
+          if ('$e'.contains('no op')) _noView = true;
+          // Not claimed after all, unless something came after it: the
+          // next renew tries again.
+          if (claim == _claims) _claimed = null;
+          return null;
+        });
+  }
+
+  /// The size in cells of a screen of width × height, keyboard what the
+  /// keyboard takes of it, counted in so that it opening does not
+  /// shrink the pane. The Scaffold takes the keyboard out of the
+  /// MediaQuery under it, so it is read above.
+  (int, int) _measure(
+    BuildContext context,
+    double width,
+    double height,
+    double keyboard,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: 'M' * 20, style: _style(context)),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final cell = painter.width / 20, line = painter.height;
+    painter.dispose();
+    final h = height + keyboard;
+    return (
+      ((width - 2 * padding) / cell).floor().clamp(20, 500),
+      ((h - 2 * padding) / line).floor().clamp(5, 300),
+    );
+  }
+
+  /// A new size is told once it has settled, not on every frame of the
+  /// keyboard or a rotation.
+  void _laidOut((int, int) cells) {
+    if (cells == _cells) return;
+    _cells = cells;
+    _viewSoon?.cancel();
+    _viewSoon = Timer(const Duration(milliseconds: 300), _view);
+  }
+
+  /// The style the screen's text is shown in, the inherited one with it,
+  /// as SelectableText merges them: the same for measuring it.
+  TextStyle _style(BuildContext context) =>
+      DefaultTextStyle.of(context).style.merge(
+        TextStyle(
+          fontFamily: 'monospace',
+          fontFamilyFallback: const ['Courier', 'Menlo', 'RobotoMono'],
+          fontSize: fontSize,
+          height: lineHeight,
+          color: Theme.of(context).colorScheme.onSurface,
+        ),
+      );
 
   Future<void> _type({String? text, List<String> keys = const []}) async {
     await attempt(
@@ -211,6 +373,13 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // What the keyboard takes of the screen: its height, less the margin
+    // at the bottom (for the home indicator) that it takes the place of.
+    final mq = MediaQuery.of(context);
+    final keyboard = max(
+      0.0,
+      mq.viewInsets.bottom - (mq.viewPadding.bottom - mq.padding.bottom),
+    );
     final speech =
         AppScope.of(context).settings.voice.engine != VoiceEngine.off;
     return ListenableBuilder(
@@ -271,7 +440,16 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
                     TextButton(onPressed: _read, child: const Text('Again')),
                   ],
                 ),
-              Expanded(child: _screen(context)),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    _laidOut(
+                      _measure(context, box.maxWidth, box.maxHeight, keyboard),
+                    );
+                    return _screen(context);
+                  },
+                ),
+              ),
               _Keys(
                 onKey: (k) => _type(keys: [k]),
                 highlight: blocked,
@@ -368,14 +546,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   Widget _screen(BuildContext context) {
     final t = text;
     if (t == null) return const Center(child: CircularProgressIndicator());
-    final style = TextStyle(
-      fontFamily: 'monospace',
-      fontFamilyFallback: const ['Courier', 'Menlo', 'RobotoMono'],
-      fontSize: 11.5,
-      height: 1.25,
-      color: Theme.of(context).colorScheme.onSurface,
-    );
-    final body = SelectableText(t, style: style);
+    final body = SelectableText(t, style: _style(context));
     return Container(
       color: Theme.of(context).colorScheme.surfaceContainerLowest,
       width: double.infinity,
@@ -383,7 +554,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
         controller: scroll,
         child: SingleChildScrollView(
           controller: scroll,
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.all(padding),
           child: _wrap
               ? body
               : SingleChildScrollView(
