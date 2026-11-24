@@ -5,6 +5,20 @@ import '../hub.dart';
 import '../protocol/models.dart';
 import '../session.dart';
 
+/// A list's padding on a screen: all around, and below it room for
+/// Android's buttons or gesture bar, which the app is drawn under. A
+/// ListView given padding of its own leaves that out.
+EdgeInsets screenPadding(
+  BuildContext context, {
+  double all = 16,
+  double bottom = 16,
+}) => EdgeInsets.fromLTRB(
+  all,
+  all,
+  all,
+  bottom + MediaQuery.paddingOf(context).bottom,
+);
+
 /// Shows what went wrong, as the connector said it.
 void showError(BuildContext context, Object e) {
   if (!context.mounted) return;

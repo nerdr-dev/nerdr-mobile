@@ -157,7 +157,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
         (_, final e?) => Center(child: Text(e)),
         (null, _) => const Center(child: CircularProgressIndicator()),
         (final repos?, _) => ListView(
-          padding: const EdgeInsets.all(16),
+          padding: screenPadding(context),
           children: [
             // Making a repository on GitHub takes some seconds.
             if (busy) const LinearProgressIndicator(),

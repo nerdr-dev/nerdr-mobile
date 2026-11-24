@@ -115,7 +115,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ]);
             },
             child: ListView(
-              padding: const EdgeInsets.only(bottom: 88),
+              padding: screenPadding(context, all: 0, bottom: 88),
               children: [
                 if (hub.sessions.isEmpty)
                   const _Empty(

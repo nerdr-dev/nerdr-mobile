@@ -190,9 +190,49 @@ when given an sshd that takes the test's key; see the test for how.
 ## Notifications
 
 Push comes through Firebase Cloud Messaging, on Android (and later
-iOS, which has none yet: see [iOS](#ios)), from the relay; see [the protocol](../docs/protocol.md#notifications). Firebase is
-not in the repository, and the app builds and runs without it, with no
-notifications. To set it up:
+iOS, which has none yet: see [iOS](#ios)), from the relay; see [the protocol](../docs/protocol.md#notifications). A token is
+of the Firebase project the app started Firebase with, and only a relay
+with that project's service account key can send to it. Firebase and the
+relay are for notifications only: the rest of the app works over SSH
+without them.
+
+### A project of your own, in the released app (Android)
+
+The released APK is built with a Firebase project, but nobody runs a
+relay for it that you can use. To have notifications through a relay of
+your own, without building the app:
+
+1. Make a project in the [Firebase console](https://console.firebase.google.com/),
+   and add an Android app to it with the package `app.nerdr.mobile`.
+2. Download its `google-services.json`, and in the app's settings, under
+   Notifications, *Import google-services.json…* (or paste its text).
+   Close the app fully and open it again: Firebase cannot change project
+   while the app runs. The app takes the project ID, the project number,
+   the app ID and the API key from it, and keeps them; *Use the app's
+   own* goes back.
+3. In the console, under Project settings → Service accounts, generate a
+   private key, and run [the relay](../relay/README.md) with it,
+   `nerdr-relay --fcm KEYFILE`, and on each machine
+   `nerdr-mobile watch --relay URL`.
+
+With a new project the app has a new token, which it registers with each
+server's connector when it next connects, in place of the old one, under
+the same device ID.
+
+On Android, Firebase is not started by Android before the app
+(`FirebaseInitProvider` is taken out of the manifest), but by the app
+itself, in `lib/src/push.dart` and `lib/src/firebase_project.dart`: with
+the project chosen in the settings, or else with the `google-services.json`
+the app was built with. The handler of messages in the background, which
+runs without the rest of the app, reads the choice from the preferences
+itself. When iOS has notifications, it will have only the project the
+app was built with, for APNs needs the key of the app's publisher.
+
+### Building with Firebase
+
+Firebase is not in the repository, and the app builds and runs without
+it; such a build has notifications only through a project imported as
+above. To build it in:
 
 1. Make a project in the [Firebase console](https://console.firebase.google.com/)
    and add an Android app with the package `app.nerdr.mobile`, and an iOS
@@ -205,6 +245,8 @@ notifications. To set it up:
    bring notifications back.
 4. Run the relay with the service account key, and `nerdr-mobile watch`
    with `--relay`: see [the relay](../relay/README.md).
+
+### How it works
 
 With Firebase there, the app asks for leave to notify, and registers its
 token with the connector (`push_register`) each time it connects, and
