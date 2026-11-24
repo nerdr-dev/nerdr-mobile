@@ -6,6 +6,7 @@ import '../protocol/models.dart';
 import 'agent.dart';
 import 'common.dart';
 import 'preview.dart';
+import 'publish.dart';
 import 'tab_actions.dart';
 
 /// A tab: what it was asked, where the work stands, its agents, branches
@@ -158,9 +159,18 @@ class TabScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                  trailing: b.prUrl.isEmpty
-                      ? null
-                      : IconButton(
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Pushed by the connector, on its own machine only.
+                      if (canPublish(b) && hub.canPreview(place))
+                        IconButton(
+                          icon: const Icon(Icons.cloud_upload_outlined),
+                          tooltip: 'Push to GitHub',
+                          onPressed: () => publishBranch(context, place, b),
+                        ),
+                      if (b.prUrl.isNotEmpty)
+                        IconButton(
                           icon: const Icon(Icons.copy),
                           tooltip: 'Copy the link to the PR',
                           onPressed: () {
@@ -168,6 +178,8 @@ class TabScreen extends StatelessWidget {
                             showError(context, 'Copied ${b.prUrl}');
                           },
                         ),
+                    ],
+                  ),
                 ),
               if (t.terminals.isNotEmpty) _header(context, 'Terminals'),
               for (final term in t.terminals)
