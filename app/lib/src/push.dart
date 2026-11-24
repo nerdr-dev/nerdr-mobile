@@ -144,7 +144,14 @@ class Push {
   }
 
   Future<void> init() async {
-    project = Platform.isAndroid ? settings.firebaseProject : null;
+    if (Platform.isIOS) {
+      // The first iOS app has no notifications: they need an Apple
+      // developer account, APNs and Firebase, and they are not tried yet.
+      // See app/README.md.
+      why = 'Notifications are not in the iOS app yet.';
+      return;
+    }
+    project = settings.firebaseProject;
     try {
       projectId = (await startFirebase(project)).options.projectId;
       started = true;
@@ -152,11 +159,8 @@ class Push {
       why = project != null
           ? 'Firebase could not be started with the project '
                 '${project!.projectId}: $e'
-          : Platform.isAndroid
-          ? 'This build of the app has no Firebase project, so there are no '
-                'notifications until you import one of your own below.'
-          : 'Firebase is not set up in this build of the app, so there are '
-                'no notifications. See app/README.md.';
+          : 'This build of the app has no Firebase project, so there are no '
+                'notifications until you import one of your own below.';
       return;
     }
     available = true;
