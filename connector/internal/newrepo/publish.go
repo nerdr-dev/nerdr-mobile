@@ -28,6 +28,49 @@ type Publish struct {
 	Branch string
 	// PR opens a pull request of Branch into its base, unless one is open.
 	PR bool
+	// CheckTo says To is where the push was said to go, as Where said
+	// it: origin's repository on GitHub, or "" for one yet to be made.
+	// The push is refused when origin names another by now.
+	CheckTo bool
+	To      string
+}
+
+// Target is where a repository's pushes go.
+type Target struct {
+	// Repo is the owner/name on GitHub origin names, and URL its page;
+	// both "" for a repository with no origin, which is first made.
+	Repo string `json:"repo,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
+// Where says where Publish would push the repository at path, for the
+// app to show before it is asked to. The repository's config, which says
+// it, is the agent's to write: so it is shown, and Publish given what
+// was shown.
+func (m Maker) Where(ctx context.Context, path string) (Target, error) {
+	g := m.safeGit(path)
+	if err := g.checkMain(); err != nil {
+		return Target{}, err
+	}
+	repo, _, err := g.originRepo(ctx)
+	switch {
+	case errors.Is(err, errNoOrigin):
+		return Target{}, nil
+	case err != nil:
+		return Target{}, err
+	}
+	return Target{Repo: repo, URL: "https://github.com/" + repo}, nil
+}
+
+// moved is the refusal of a push that would not go where it was said to.
+func moved(said, now string) error {
+	name := func(r string) string {
+		if r == "" {
+			return "no repository on GitHub yet"
+		}
+		return r
+	}
+	return fmt.Errorf("the push was to go to %s, but origin now names %s: look again, and push if that is right", name(said), name(now))
 }
 
 // Published is what Publish did.
@@ -114,6 +157,9 @@ func (m Maker) Publish(ctx context.Context, p Publish) (Published, error) {
 	repo, ssh, err := g.originRepo(ctx)
 	switch {
 	case errors.Is(err, errNoOrigin):
+		if p.CheckTo && p.To != "" {
+			return out, moved(p.To, "")
+		}
 		if p.GitHub != "private" && p.GitHub != "public" {
 			return out, fmt.Errorf("%s has no origin: say whether GitHub's is private or public", p.Name)
 		}
@@ -131,6 +177,8 @@ func (m Maker) Publish(ctx context.Context, p Publish) (Published, error) {
 		}
 	case err != nil:
 		return out, err
+	case p.CheckTo && !strings.EqualFold(repo, p.To):
+		return out, moved(p.To, repo)
 	}
 	out.URL = "https://github.com/" + repo
 
@@ -242,22 +290,11 @@ func githubURL(repo string, ssh bool) string {
 // the agent can write; target, as that config rewrites it, must still be
 // repo on GitHub.
 func (g safeGit) pushFrom(ctx context.Context, target, repo string, push []pushed) error {
-	tmp, err := os.MkdirTemp("", "nerdr-mobile-push-")
+	tmp, env, err := g.borrow(ctx)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	env := []string{"GIT_DIR=" + tmp}
-	if _, err := g.runEnv(ctx, env, tmp, "init", "--quiet", "--bare", tmp); err != nil {
-		return fmt.Errorf("git init: %w", err)
-	}
-	objects, err := filepath.Abs(filepath.Join(g.common, "objects"))
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(tmp, "objects", "info", "alternates"), []byte(objects+"\n"), 0o644); err != nil {
-		return err
-	}
 	// A remote of its own, so that where its pushes go, as the machine's
 	// config rewrites them (pushInsteadOf too), is what is looked at.
 	if _, err := g.runEnv(ctx, env, tmp, "remote", "add", "github", target); err != nil {
@@ -286,8 +323,38 @@ func (g safeGit) pushFrom(ctx context.Context, target, repo string, push []pushe
 	return nil
 }
 
+// borrow makes an empty bare repository of the connector's own whose
+// objects are borrowed from the main checkout's, and is its folder, for
+// the caller to remove, and the environment that pins git to it. git run
+// there reads the commits, and none of the config the agent can write.
+func (g safeGit) borrow(ctx context.Context) (tmp string, env []string, err error) {
+	if tmp, err = os.MkdirTemp("", "nerdr-mobile-push-"); err != nil {
+		return "", nil, err
+	}
+	env = []string{"GIT_DIR=" + tmp}
+	if _, err = g.runEnv(ctx, env, tmp, "init", "--quiet", "--bare", tmp); err != nil {
+		err = fmt.Errorf("git init: %w", err)
+	}
+	var objects string
+	if err == nil {
+		objects, err = filepath.Abs(filepath.Join(g.common, "objects"))
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(tmp, "objects", "info", "alternates"), []byte(objects+"\n"), 0o644)
+	}
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", nil, err
+	}
+	return tmp, env, nil
+}
+
 // create makes the repository on GitHub, empty, and is its owner/name.
 func (m Maker) create(ctx context.Context, gh string, p Publish) (string, error) {
+	if strings.HasPrefix(p.Name, "-") {
+		// gh would take it as an option.
+		return "", fmt.Errorf("a repository's name does not start with '-': %q", p.Name)
+	}
 	args := []string{"repo", "create", p.Name, "--" + p.GitHub}
 	if d := firstLine(p.Description); d != "" {
 		args = append(args, "--description", d)
@@ -396,7 +463,10 @@ func (g safeGit) runEnv(ctx context.Context, env []string, dir string, args ...s
 	}
 	cmd := exec.CommandContext(ctx, g.git, append(cfg, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(append(cleanEnv(), env...), "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0", "GIT_EDITOR=true")
+	cmd.Env = append(append(cleanEnv(), env...), "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0", "GIT_EDITOR=true",
+		// No object is fetched from a promisor remote the repository's
+		// config names.
+		"GIT_NO_LAZY_FETCH=1")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -527,7 +597,14 @@ func (g safeGit) originRepo(ctx context.Context) (repo string, ssh bool, err err
 	for _, key := range []string{"remote.origin.url", "remote.origin.pushurl"} {
 		out, err := g.run(ctx, "config", "--get-all", key)
 		if err != nil {
-			continue
+			// git config ends with 1, and says nothing, for a key that is
+			// not set. Anything else is a config that could not be read,
+			// which does not say there is no origin.
+			var ee *exec.ExitError
+			if errors.As(err, &ee) && ee.ExitCode() == 1 {
+				continue
+			}
+			return "", false, fmt.Errorf("reading origin from %s's git config: %w", g.path, err)
 		}
 		for _, u := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			if u = strings.TrimSpace(u); u != "" {
@@ -616,8 +693,18 @@ func (g safeGit) uncommitted(ctx context.Context, wt worktreeDirs) (int, error) 
 
 // prText is a pull request's title and body: of the one commit head
 // has over base, or the branch's name and a line for each.
+//
+// It runs long after checkConfig, and the agent can have written the
+// repository's config since: log.showSignature with gpg.program would
+// have git log run a program. So the commits are read from a repository
+// of the connector's own that borrows the objects, as they are pushed.
 func (g safeGit) prText(ctx context.Context, base, head, branch string) (title, body string) {
-	out, err := g.run(ctx, "log", "--reverse", "--format=%s%x00%b%x01", "--end-of-options", base+".."+head)
+	var out []byte
+	tmp, env, err := g.borrow(ctx)
+	if err == nil {
+		defer os.RemoveAll(tmp)
+		out, err = g.runEnv(ctx, env, tmp, "log", "--no-show-signature", "--reverse", "--format=%s%x00%b%x01", "--end-of-options", base+".."+head)
+	}
 	var subjects, bodies []string
 	if err == nil {
 		for _, c := range strings.Split(string(out), "\x01") {

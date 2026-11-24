@@ -9,6 +9,7 @@ import '../hub.dart';
 import '../protocol/client.dart';
 import '../protocol/models.dart';
 import '../session.dart';
+import '../transport.dart';
 import 'common.dart';
 import 'home.dart';
 import 'voice_settings.dart';
@@ -485,7 +486,8 @@ class _ServerScreenState extends State<ServerScreen> {
             const SizedBox(height: 8),
             Text(
               known == null
-                  ? 'Not known yet: it is remembered when the app first connects.'
+                  ? 'Not trusted yet: the app shows it for you to check when it first '
+                        'connects.'
                   : '$known',
               style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
             ),
@@ -625,6 +627,81 @@ class _PublicKeySectionState extends State<PublicKeySection> {
     final k = await settings.sshKey();
     if (mounted) setState(() => key = k);
   }
+}
+
+/// Shows the host key session's server showed, which is not trusted yet,
+/// and how to check it on the machine. If the user trusts it, it is kept,
+/// and the session connects; from then on no other key is taken.
+Future<void> checkHostKey(BuildContext context, Session session) async {
+  final u = session.untrusted;
+  if (u == null) return;
+  final settings = AppScope.of(context).settings;
+  const mono = TextStyle(fontFamily: 'monospace', fontSize: 12);
+  final trust =
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Is this ${u.address}?'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('The server shows this host key:'),
+                const SizedBox(height: 8),
+                SelectableText(
+                  '${u.key}',
+                  key: const Key('host-key'),
+                  style: mono,
+                ),
+                const SizedBox(height: 16),
+                const Text('On the machine, this prints the keys it has:'),
+                const SizedBox(height: 8),
+                const SelectableText(
+                  'for f in /etc/ssh/ssh_host_*_key.pub; do '
+                  'ssh-keygen -lf "\$f"; done',
+                  style: mono,
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Trust it only if one of them is the same. If none is, '
+                  'something between the phone and the machine answers in '
+                  'its place.',
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Trust it'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+  // Only the key that was shown: another shown since is asked about anew.
+  if (!trust || !identical(session.untrusted, u)) return;
+  await trustHostKey(settings, session, u);
+}
+
+/// Keeps u's key as the one trusted for its address, and connects session
+/// anew. A key trusted for the address meanwhile, as for another server
+/// of the same address, is never put aside here: the session connects
+/// against that one, and a key that differs is refused as changed.
+Future<void> trustHostKey(
+  Settings settings,
+  Session session,
+  HostKeyUnknown u,
+) async {
+  if (settings.hostKey(u.address) == null) {
+    await settings.setHostKey(u.address, u.key);
+  }
+  await session.restart();
 }
 
 /// Asks whether to go on; true when the user says so.

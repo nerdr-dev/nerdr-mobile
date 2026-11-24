@@ -362,7 +362,15 @@ class _LinkCard extends StatelessWidget {
               if (session.error case final e?
                   when session.link != Link.connecting)
                 Padding(padding: const EdgeInsets.only(top: 8), child: Text(e)),
-              if (session.link == Link.waiting || session.link == Link.off)
+              if (session.untrusted != null && session.link == Link.waiting)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    onPressed: () => checkHostKey(context, session),
+                    child: const Text('Check the key…'),
+                  ),
+                )
+              else if (session.link == Link.waiting || session.link == Link.off)
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(

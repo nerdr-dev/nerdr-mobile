@@ -38,10 +38,7 @@ Dialer sshDialer(Settings settings, ServerConfig server) => () async {
   return dialSsh(
     server,
     await settings.sshKey(),
-    HostKeyPolicy(
-      known: settings.hostKey(server.address),
-      remember: (k) => settings.setHostKey(server.address, k),
-    ),
+    HostKeyPolicy(known: settings.hostKey(server.address)),
   );
 };
 

@@ -95,10 +95,12 @@ func Start(cmd *exec.Cmd) (*Client, error) {
 	}
 	if err := json.Unmarshal(sc.Bytes(), &c.Welcome); err != nil {
 		c.Close()
+		_ = cmd.Wait()
 		return nil, fmt.Errorf("nerdr api's welcome: %w", err)
 	}
 	if c.Welcome.Error != "" {
 		c.Close()
+		_ = cmd.Wait()
 		return nil, errors.New(c.Welcome.Error)
 	}
 	go c.read(sc)

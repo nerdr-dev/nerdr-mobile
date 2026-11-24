@@ -40,6 +40,8 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("listening on %s", *listen)
-	srv := &http.Server{Addr: *listen, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *listen, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		// A request is small; one that trickles in holds no connection.
+		ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	log.Fatal(srv.ListenAndServe())
 }

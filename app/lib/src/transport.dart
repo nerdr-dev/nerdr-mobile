@@ -43,13 +43,29 @@ class HostKeyChanged implements Exception {
       'in the settings.';
 }
 
-/// What to do with the server's host key; [known] is the one remembered,
-/// [remember] keeps the first one seen.
+/// The server shows a host key and none is trusted for it yet. The app
+/// does not connect until the user has looked at [key] and trusted it:
+/// taken unseen, the first key could be that of anyone between the phone
+/// and the machine.
+class HostKeyUnknown implements Exception {
+  HostKeyUnknown(this.address, this.key);
+
+  final String address;
+  final HostKey key;
+
+  @override
+  String toString() =>
+      'The host key of $address is not trusted yet: check it, and trust it '
+      'to connect.';
+}
+
+/// What to do with the server's host key: [known] is the one trusted for
+/// it, and no other is taken. With none, the connection fails with
+/// [HostKeyUnknown], which says the key shown.
 class HostKeyPolicy {
-  HostKeyPolicy({required this.known, required this.remember});
+  HostKeyPolicy({required this.known});
 
   final HostKey? known;
-  final Future<void> Function(HostKey key) remember;
 }
 
 /// Runs config's command over SSH, as [ServerConfig.remote] puts it, and
@@ -60,7 +76,7 @@ Future<Transport> dialSsh(
   HostKeyPolicy hostKeys, {
   Duration timeout = const Duration(seconds: 15),
 }) async {
-  HostKeyChanged? changed;
+  Exception? refused;
   final socket = await SSHSocket.connect(
     config.host,
     config.port,
@@ -74,12 +90,10 @@ Future<Transport> dialSsh(
     onVerifyHostKey: (type, fingerprint) async {
       final now = HostKey(type, utf8.decode(fingerprint));
       final was = hostKeys.known;
-      if (was == null) {
-        await hostKeys.remember(now);
-        return true;
-      }
       if (was == now) return true;
-      changed = HostKeyChanged(config.address, was, now);
+      refused = was == null
+          ? HostKeyUnknown(config.address, now)
+          : HostKeyChanged(config.address, was, now);
       return false;
     },
   );
@@ -89,7 +103,7 @@ Future<Transport> dialSsh(
     return _SshTransport(client, session);
   } catch (e) {
     client.close();
-    if (changed != null) throw changed!;
+    if (refused != null) throw refused!;
     rethrow;
   }
 }
