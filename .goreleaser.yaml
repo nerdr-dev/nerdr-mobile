@@ -1,7 +1,7 @@
 # Release build: the connector for Linux and macOS as archives, and the
-# Android app as an APK, on one GitHub release, with checksums and a
-# Homebrew cask. Run by .github/workflows/release.yml when a v* tag is
-# pushed; that workflow builds the APK first, into dist-apk/.
+# app as an Android APK and an unsigned iOS IPA, on one GitHub release,
+# with checksums and a Homebrew cask. Run by .github/workflows/release.yml when a v* tag is
+# pushed; that workflow builds the APK and the IPA first, into dist-app/.
 version: 2
 
 project_name: nerdr-mobile
@@ -36,11 +36,11 @@ archives:
 checksum:
   name_template: checksums.txt
   extra_files:
-    - glob: dist-apk/*.apk
+    - glob: dist-app/*
 
 release:
   extra_files:
-    - glob: dist-apk/*.apk
+    - glob: dist-app/*
 
 changelog:
   use: github

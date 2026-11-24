@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<dict>
-	<key>aps-environment</key>
-	<string>development</string>
-</dict>
+<!-- Empty while the iOS app has no notifications. With them, this asks
+     for push: <key>aps-environment</key> <string>development</string>,
+     and Info.plist needs UIBackgroundModes remote-notification. A free
+     Apple account cannot sign an app that asks for push. -->
+<dict/>
 </plist>

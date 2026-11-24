@@ -59,8 +59,8 @@ put the phone and the machine on a private network such as
 
 ## Set up
 
-You need nerdr running on a Linux or macOS machine, and an Android phone.
-iOS is written but not built yet.
+You need nerdr running on a Linux or macOS machine, and an Android phone
+or an iPhone. The iPhone app has no notifications yet.
 
 ### 1. Install the connector, where nerdr runs
 
@@ -80,11 +80,20 @@ and `/opt/homebrew/bin` itself. The connector looks for `nerdr` in
 
 ### 2. Install the app
 
-Download `nerdr-mobile.apk` from the
+**Android**: download `nerdr-mobile.apk` from the
 [latest release](https://github.com/nerdr-dev/nerdr-mobile/releases/latest)
 on the phone, open it, and allow installing from that source when Android
 asks. There is no Play Store or App Store version yet. Later releases
 install over it, as updates.
+
+**iPhone**: there is no App Store or TestFlight version yet. The release
+has `nerdr-mobile-unsigned.ipa`, which you sign and install with your own
+Apple ID, with a tool such as [Sideloadly](https://sideloadly.io/) or
+[AltStore](https://altstore.io/); with a free Apple ID it must be signed
+again every 7 days. Or build it yourself on a Mac: `cd app && flutter run
+--release` with the iPhone plugged in, after choosing your team under
+*Signing & Capabilities* in `ios/Runner.xcworkspace`. The iPhone app has
+no notifications yet.
 
 ### 3. Connect
 
@@ -221,8 +230,8 @@ Setting up Firebase for the app is in [the app's README](app/README.md#notificat
 
 ## State
 
-Early. Android only: iOS is written but not built, and notifications
-have not reached a real phone yet.
+Early. Notifications have not reached a real phone yet, and the iPhone
+app has none: it is built in CI, but not yet tried on a phone.
 The protocol between app and connector may still change: use the same
 release of both.
 
@@ -244,6 +253,7 @@ API lacks is added to the API in nerdr's repository.
 cd connector && go build -o nerdr-mobile ./cmd/nerdr-mobile && go test ./...
 cd relay && go test ./...
 cd app && flutter test && flutter build apk --debug
+cd app && flutter build ios --no-codesign   # on a Mac
 ```
 
 Try the connector by hand, from a terminal that is not one of nerdr's
@@ -261,8 +271,9 @@ tabs whose agents work, ask and finish by themselves:
 
 Push a tag, `git tag v0.1.0 && git push origin v0.1.0`, and
 [the release workflow](.github/workflows/release.yml) builds the
-connector for Linux and macOS and the signed APK, and puts them on one
-GitHub release with `checksums.txt`. It needs these secrets:
+connector for Linux and macOS, the signed APK and the unsigned IPA, and
+puts them on one GitHub release with `checksums.txt`. It needs these
+secrets:
 
 | Secret | What |
 |---|---|
