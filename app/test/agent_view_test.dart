@@ -21,6 +21,9 @@ void main() {
   late List<Map<String, dynamic>> sent;
   // How nerdr answers a view: null holds the answer back.
   late Object? Function(Map<String, dynamic> req) answerView;
+  // How nerdr answers a read and a scroll.
+  late Map<String, dynamic> readAnswer;
+  late Object? Function(Map<String, dynamic> req) answerScroll;
   final nav = GlobalKey<NavigatorState>();
 
   setUp(() async {
@@ -31,6 +34,8 @@ void main() {
     );
     sent = [];
     answerView = (req) => {'cols': req['cols'], 'rows': req['rows']};
+    readAnswer = {'text': _shown};
+    answerScroll = (_) => <String, dynamic>{};
     hub = Hub(
       () => const [ServerConfig(id: 'h', host: 'home', user: 'me')],
       (_) => () async {
@@ -43,8 +48,9 @@ void main() {
             ],
             'stopped' => <dynamic>[],
             'state' => stateOf('/w', 't1'),
-            'read' => {'text': _shown},
+            'read' => readAnswer,
             'view' => answerView(req),
+            'scroll' => answerScroll(req),
             _ => <String, dynamic>{},
           },
         );
@@ -258,6 +264,58 @@ void main() {
     expect(ops('view'), hasLength(2));
     await close(tester);
     expect(ops('unview'), hasLength(1));
+  });
+
+  // Swipes over the screen: down is towards older text.
+  Future<void> swipe(WidgetTester tester, double dy) async {
+    await tester.drag(find.byType(SelectableText), Offset(0, dy));
+    await wait(tester, const Duration(milliseconds: 100));
+  }
+
+  int scrolled() => ops('scroll').fold(0, (n, r) => n + (r['lines'] as int));
+
+  testWidgets('a program with its own history is scrolled by a swipe', (
+    tester,
+  ) async {
+    readAnswer = {'text': _shown, 'alt': true, 'wheel': true};
+    await open(tester);
+    await swipe(tester, 200);
+    await swipe(tester, 200);
+    expect(ops('scroll').first['target'], 'a1');
+    final up = scrolled();
+    expect(up, greaterThan(0));
+    expect(find.text('Scrolling the agent'), findsOneWidget);
+    await swipe(tester, -200);
+    expect(scrolled(), lessThan(up));
+    await wait(tester, const Duration(seconds: 1));
+    expect(find.text('Scrolling the agent'), findsNothing);
+    await close(tester);
+  });
+
+  for (final (name, answer) in [
+    ('a nerdr that does not say', {'text': _shown}),
+    ('a program on the main screen', {'text': _shown, 'alt': false}),
+    ('one that takes no wheel', {'text': _shown, 'alt': true, 'wheel': false}),
+  ]) {
+    testWidgets('with $name, a swipe scrolls only the text', (tester) async {
+      readAnswer = answer;
+      await open(tester);
+      await swipe(tester, 200);
+      expect(ops('scroll'), isEmpty);
+      await close(tester);
+    });
+  }
+
+  testWidgets('a nerdr without scroll is not asked again', (tester) async {
+    readAnswer = {'text': _shown, 'alt': true, 'wheel': true};
+    answerScroll = (_) => Exception('no op "scroll"; the ops are …');
+    await open(tester);
+    await swipe(tester, 200);
+    expect(ops('scroll'), hasLength(1));
+    await wait(tester, const Duration(seconds: 1)); // read again
+    await swipe(tester, 200);
+    expect(ops('scroll'), hasLength(1));
+    await close(tester);
   });
 }
 

@@ -72,7 +72,7 @@ app cannot forward a port to another.
 | `publish_repo` | Pushes a repository nerdr knows in `folder`, named as `repos` names it in `repo`, to GitHub: `branch`, a tab's, and first its base, as nerdr finds it (the branch it was stacked on, else origin's default, `main` or `master`; never what the main checkout is on). One with no `origin` is first made on GitHub with `gh`, as `github` says, `"private"` or `"public"`, with `description`; an `origin` must be one repository on github.com, every URL of it. With `pr` true, a pull request of `branch` is opened, unless one is open. `{"url":…,"made":true,"pushed":["main","start"],"pr":…,"pr_was_open":false,"uncommitted":2}`: `url` without credentials; `uncommitted` how many files in the branch's worktree have changes not committed, and so not pushed, or `uncommitted_error` why that could not be told; `local_error` what of the push could not be noted in the repository (origin's tracking refs, the branches' upstream, set as `git push -u` would). git runs as nerdr's gitsafe runs it: its folders pinned from the main checkout, no hooks or fsmonitor; a repository whose own config names a program to run is refused. The push reads none of the repository's config: the commits are named once and pushed, all or none (`--atomic`), over ssh or https, to the URL of the repository origin names, from a repository of the connector's own that borrows the objects. Requests sent meanwhile wait |
 | `publish_where` | Where `publish_repo` would push the repository `repo` of `folder`: `{"repo":"you/shop","url":"https://github.com/you/shop"}`, the repository on GitHub its `origin` names, or `{}` when it has no `origin` and would first be made. For the app to show before it asks for the push: the repository's config says it, and an agent can write that. The app then sends `repo`'s value, or `""`, as `to` with `publish_repo`, which is refused when `origin` names another by then |
 | `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
-| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `view`, `unview`, `quit` |
+| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `view`, `unview`, `scroll`, `quit` |
 
 `subscribe` is refused: the connector subscribes to every folder itself.
 
@@ -86,6 +86,18 @@ renewed lapses, as one of a phone that went to sleep must. `unview`
 `{"target":…}` lets go of it, when the app leaves the pane or goes to
 the background. A nerdr without them answers `no op "view"`, and the app
 shows the pane in the size it has.
+
+`read` says, besides `text`, `alt` when the program is on the alternate
+screen, where it keeps its history itself and nerdr has none to send,
+and `wheel` when it also takes the mouse wheel. Then a swipe past the top
+or the bottom of the text scrolls the program's own view: `scroll`
+`{"target":…,"lines":N}` sends it N steps of the wheel, up (to older
+text) when positive, down when negative, as nerdr's window does when
+its wheel turns over the pane, and counts as using the pane, as `type`
+does. Never arrow keys: in an agent they walk through what was asked
+before. A program no longer to be scrolled so is refused (`does not
+scroll`), a nerdr without it answers `no op "scroll"`, and one that
+does not say `alt` and `wheel` is never asked.
 
 A preview is not in the protocol: the app opens the port itself, as
 `ssh -L` does, over the SSH connection the protocol goes over, and
