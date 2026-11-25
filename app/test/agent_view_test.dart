@@ -292,6 +292,20 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('a swipe let go of fast goes on scrolling the program', (
+    tester,
+  ) async {
+    readAnswer = {'text': _shown, 'alt': true, 'wheel': true};
+    await open(tester);
+    await swipe(tester, 100);
+    final dragged = scrolled();
+    sent.clear();
+    await tester.fling(find.byType(SelectableText), const Offset(0, 100), 3000);
+    await wait(tester, const Duration(seconds: 3));
+    expect(scrolled(), greaterThan(dragged));
+    await close(tester);
+  });
+
   for (final (name, answer) in [
     ('a nerdr that does not say', {'text': _shown}),
     ('a program on the main screen', {'text': _shown, 'alt': false}),
