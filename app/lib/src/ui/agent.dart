@@ -93,6 +93,11 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   var _swiped = 0.0, _scrollOnWay = false, _scrolling = false;
   Timer? _scrolled;
 
+  /// Whether the swipe going on has gone past the end; and the fling a
+  /// swipe past the end left behind, sent on as wheel steps as it slows.
+  var _pastEnd = false;
+  Timer? _fling;
+
   /// Whether a read came while one was on its way, to be done after it.
   var _readAgain = false;
 
@@ -189,6 +194,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     _viewTimer?.cancel();
     _viewSoon?.cancel();
     _scrolled?.cancel();
+    _fling?.cancel();
     _over?.removeStatusListener(_coveredChanged);
     _visible = false;
     _view();
@@ -253,20 +259,53 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
 
   /// A swipe past the top or the bottom of the text, overscroll pixels
   /// of it (negative past the top): with a program that keeps its own
-  /// history, it scrolls that, a wheel step for each line swiped.
-  bool _overscrolled(OverscrollNotification n) {
-    if (!_wheel || n.metrics.axis != Axis.vertical || n.dragDetails == null) {
-      return false;
+  /// history, it scrolls that, [stepsPerLine] wheel steps for each line
+  /// swiped; and a swipe let go of fast goes on, slowing, as a fling does.
+  bool _scrollNotified(ScrollNotification n) {
+    if (!_wheel || n.metrics.axis != Axis.vertical) return false;
+    if (n is ScrollStartNotification && n.dragDetails != null) {
+      _pastEnd = false;
+    } else if (n is OverscrollNotification && n.dragDetails != null) {
+      _pastEnd = true;
+      _swiped -= n.overscroll;
+      _sendScroll();
+    } else if (n is ScrollEndNotification && _pastEnd) {
+      _pastEnd = false;
+      final v = n.dragDetails?.primaryVelocity ?? 0;
+      if (v.abs() > 50) _startFling(v);
     }
-    _swiped -= n.overscroll;
-    _sendScroll();
     return false;
+  }
+
+  /// Goes on with a swipe let go of at [velocity] pixels a second (down
+  /// positive), as the text would go on scrolling, until it stops.
+  void _startFling(double velocity) {
+    _fling?.cancel();
+    final sim = ClampingScrollSimulation(position: 0, velocity: velocity);
+    final watch = Stopwatch()..start();
+    var at = 0.0;
+    _fling = Timer.periodic(const Duration(milliseconds: 16), (t) {
+      final s = watch.elapsedMicroseconds / 1e6;
+      final x = sim.x(s);
+      _swiped += x - at;
+      at = x;
+      if (sim.isDone(s) || !mounted || !_wheel) t.cancel();
+      if (mounted) _sendScroll();
+    });
+  }
+
+  /// A finger put down stops a fling, and what it had yet to send.
+  void _stopFling(PointerDownEvent _) {
+    if (_fling?.isActive ?? false) {
+      _fling!.cancel();
+      _swiped = 0;
+    }
   }
 
   /// Sends what was swiped as whole wheel steps, one `scroll` at a time:
   /// what is swiped meanwhile goes with the next.
   Future<void> _sendScroll() async {
-    final line = _lineHeight;
+    final line = _lineHeight / stepsPerLine;
     final steps = (_swiped / line).truncate().clamp(-scrollMax, scrollMax);
     if (_scrollOnWay || steps == 0) return;
     _swiped -= steps * line;
@@ -295,7 +334,11 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   }
 
   /// The most wheel steps sent at once.
-  static const scrollMax = 20;
+  static const scrollMax = 40;
+
+  /// The wheel steps sent for a line's height swiped: a step scrolls the
+  /// agent by a line, and one to one it took swipe after swipe to get far.
+  static const stepsPerLine = 2;
 
   /// The height of a line of the screen, as last laid out.
   var _lineHeight = fontSize * lineHeight;
@@ -629,27 +672,30 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
       width: double.infinity,
       child: Stack(
         children: [
-          NotificationListener<OverscrollNotification>(
-            onNotification: _overscrolled,
-            child: Scrollbar(
-              controller: scroll,
-              child: SingleChildScrollView(
+          Listener(
+            onPointerDown: _stopFling,
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _scrollNotified,
+              child: Scrollbar(
                 controller: scroll,
-                // A swipe past the end is told as overscroll, as the
-                // clamping physics tell it, even with text that fits.
-                physics: _wheel
-                    ? const AlwaysScrollableScrollPhysics(
-                        parent: ClampingScrollPhysics(),
-                      )
-                    : null,
-                padding: const EdgeInsets.all(padding),
-                child: _wrap
-                    ? body
-                    : SingleChildScrollView(
-                        controller: across,
-                        scrollDirection: Axis.horizontal,
-                        child: body,
-                      ),
+                child: SingleChildScrollView(
+                  controller: scroll,
+                  // A swipe past the end is told as overscroll, as the
+                  // clamping physics tell it, even with text that fits.
+                  physics: _wheel
+                      ? const AlwaysScrollableScrollPhysics(
+                          parent: ClampingScrollPhysics(),
+                        )
+                      : null,
+                  padding: const EdgeInsets.all(padding),
+                  child: _wrap
+                      ? body
+                      : SingleChildScrollView(
+                          controller: across,
+                          scrollDirection: Axis.horizontal,
+                          child: body,
+                        ),
+                ),
               ),
             ),
           ),
