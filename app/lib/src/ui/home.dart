@@ -67,9 +67,29 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Mutes this device's notifications on every server, or unmutes them.
+  Future<void> _toggleMute(BuildContext context) async {
+    final scope = AppScope.of(context);
+    final muted = !scope.settings.muted;
+    final later = await scope.push.mute(muted, {
+      for (final s in scope.hub.sessions) s.id: s.client,
+    });
+    if (!context.mounted) return;
+    setState(() {});
+    final what = muted ? 'muted' : 'on again';
+    showError(
+      context,
+      later == 0
+          ? 'Notifications $what.'
+          : 'Notifications $what; $later of the servers are told when the '
+                'app next connects to them.',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final hub = AppScope.of(context).hub;
+    final scope = AppScope.of(context);
+    final hub = scope.hub;
     return ListenableBuilder(
       listenable: hub,
       builder: (context, _) {
@@ -96,14 +116,31 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             actions: [
               LinkChip(hub.link, error: hub.error),
+              if (scope.push.available && hub.sessions.isNotEmpty)
+                IconButton(
+                  icon: Icon(
+                    scope.settings.muted
+                        ? Icons.notifications_off
+                        : Icons.notifications_active_outlined,
+                  ),
+                  tooltip: scope.settings.muted
+                      ? 'Unmute notifications'
+                      : 'Mute notifications',
+                  onPressed: () => _toggleMute(context),
+                ),
               IconButton(
                 icon: const Icon(Icons.settings),
                 tooltip: 'Settings',
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const SettingsScreen(),
-                  ),
-                ),
+                // A server's own switch there can unmute the bell.
+                onPressed: () => Navigator.of(context)
+                    .push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const SettingsScreen(),
+                      ),
+                    )
+                    .then((_) {
+                      if (mounted) setState(() {});
+                    }),
               ),
             ],
           ),

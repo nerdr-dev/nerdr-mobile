@@ -243,14 +243,24 @@ class Push {
   Future<void> _register(String server, ProtocolClient c) async {
     final t = token;
     if (!available || t == null || _held.contains(server)) return;
+    final known = settings.pushDevice(server);
     final res = await c.request('push_register', {
       'platform': Platform.isIOS ? 'ios' : 'android',
       'token': t,
       'name': settings.deviceName,
-      'device': ?settings.pushDevice(server),
+      'device': ?known,
     });
     if (res is Map && res['device'] is String) {
+      // While the bell is muted, every server is: one new to this device
+      // turns it on, and so does one that forgot it, as another phone
+      // can make it. That is kept before the device's ID, so that a
+      // connection lost in between still owes it.
+      if (settings.muted && settings.pushOwed(server) == null) {
+        await settings.setPushOwed(server, false);
+      }
       await settings.setPushDevice(server, res['device'] as String);
+      // What the user muted or unmuted while this server was not reached.
+      if (settings.pushOwed(server) case final on?) await _pay(server, c, on);
       _registered.add(server);
     }
   }
@@ -261,10 +271,75 @@ class Push {
   /// device.
   Stream<String> get registered => _registered.stream;
 
-  /// Turns this device's notifications on or off at server's connector.
+  /// The push_set on its way to each server, by server ID: they are sent
+  /// one after another, so the connector gets them in the order chosen.
+  final _setting = <String, Future<void>>{};
+
+  /// The latest choice for each server, by server ID: only the answer to
+  /// that one may take away what is owed to it.
+  final _latest = <String, Object>{};
+
+  Future<void> _send(String server, ProtocolClient c, bool on) {
+    final f = (_setting[server] ?? Future<void>.value())
+        .catchError((_) {})
+        .then((_) async {
+          final d = settings.pushDevice(server);
+          if (d == null) throw StateError('not registered with $server');
+          await c.request('push_set', {'device': d, 'on': on});
+        });
+    _setting[server] = f;
+    f.whenComplete(() {
+      if (_setting[server] == f) _setting.remove(server);
+    }).ignore();
+    return f;
+  }
+
+  /// Tells server what is owed to it, on, and forgets it once told,
+  /// unless another choice was made meanwhile.
+  Future<void> _pay(String server, ProtocolClient c, bool on) async {
+    final ticket = _latest[server] = Object();
+    await _send(server, c, on);
+    if (_latest[server] == ticket) await settings.setPushOwed(server, null);
+  }
+
+  /// Turns this device's notifications on or off at server's connector,
+  /// as the user chose for that server alone: that goes before what the
+  /// bell owed it, and one turned on unmutes the bell once it is, as not
+  /// everything is muted then. One that fails changes neither.
   Future<void> set(String server, ProtocolClient c, bool on) async {
-    final d = settings.pushDevice(server);
-    if (d == null) return;
-    await c.request('push_set', {'device': d, 'on': on});
+    if (settings.pushDevice(server) == null) return;
+    final ticket = _latest[server] = Object();
+    await settings.setPushOwed(server, null);
+    await _send(server, c, on);
+    // Once the server is on, and the user chose nothing since.
+    if (on && settings.muted && _latest[server] == ticket) {
+      await settings.setMuted(false);
+    }
+  }
+
+  /// Mutes this device's notifications on every server, or unmutes them:
+  /// the servers given with a client are told now, and the rest, and
+  /// those that could not be told, when the app next connects to them.
+  /// Gives how many could not be told now.
+  Future<int> mute(bool muted, Map<String, ProtocolClient?> servers) async {
+    await settings.setMuted(muted);
+    var later = 0;
+    await Future.wait([
+      for (final MapEntry(key: server, value: c) in servers.entries)
+        () async {
+          _latest[server] = Object();
+          await settings.setPushOwed(server, !muted);
+          try {
+            if (c == null || settings.pushDevice(server) == null) {
+              later++;
+              return;
+            }
+            await _pay(server, c, !muted);
+          } catch (_) {
+            later++;
+          }
+        }(),
+    ]);
+    return later;
   }
 }
