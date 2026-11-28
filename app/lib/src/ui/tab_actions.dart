@@ -10,7 +10,7 @@ import 'tab_strip.dart';
 /// What can be done to a tab from the app: a terminal, another agent, a
 /// review, closing it or one of its panes. These are ops nerdr's API
 /// gained after the rest (new_terminal, new_agent, review, close_tab;
-/// nerdr-dev/nerdr#116; close_pane later still); an
+/// nerdr-dev/nerdr#116; close_pane, nerdr-dev/nerdr#159); an
 /// older nerdr answers them with "no op", which is said plainly. Their
 /// errors are sentences for people, shown as they come.
 class TabActions {

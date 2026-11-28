@@ -72,7 +72,7 @@ app cannot forward a port to another.
 | `publish_repo` | Pushes a repository nerdr knows in `folder`, named as `repos` names it in `repo`, to GitHub: `branch`, a tab's, and first its base, as nerdr finds it (the branch it was stacked on, else origin's default, `main` or `master`; never what the main checkout is on). One with no `origin` is first made on GitHub with `gh`, as `github` says, `"private"` or `"public"`, with `description`; an `origin` must be one repository on github.com, every URL of it. With `pr` true, a pull request of `branch` is opened, unless one is open. `{"url":…,"made":true,"pushed":["main","start"],"pr":…,"pr_was_open":false,"uncommitted":2}`: `url` without credentials; `uncommitted` how many files in the branch's worktree have changes not committed, and so not pushed, or `uncommitted_error` why that could not be told; `local_error` what of the push could not be noted in the repository (origin's tracking refs, the branches' upstream, set as `git push -u` would). git runs as nerdr's gitsafe runs it: its folders pinned from the main checkout, no hooks or fsmonitor; a repository whose own config names a program to run is refused. The push reads none of the repository's config: the commits are named once and pushed, all or none (`--atomic`), over ssh or https, to the URL of the repository origin names, from a repository of the connector's own that borrows the objects. Requests sent meanwhile wait |
 | `publish_where` | Where `publish_repo` would push the repository `repo` of `folder`: `{"repo":"you/shop","url":"https://github.com/you/shop"}`, the repository on GitHub its `origin` names, or `{}` when it has no `origin` and would first be made. For the app to show before it asks for the push: the repository's config says it, and an agent can write that. The app then sends `repo`'s value, or `""`, as `to` with `publish_repo`, which is refused when `origin` names another by then |
 | `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
-| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `view`, `unview`, `scroll`, `quit` |
+| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `view`, `unview`, `scroll`, `close_pane`, `quit` |
 
 `subscribe` is refused: the connector subscribes to every folder itself.
 
@@ -213,11 +213,8 @@ notifications are retracted.
 - What nerdr's API lacks: diffs, the task queue, a styled screen.
   (Closing a tab, terminals, agents and reviews came with
   nerdr-dev/nerdr#116: `close_tab`, `new_terminal`, `new_agent`,
-  `review`, passed on by the connector as they are.) For the app:
-  - closing one agent or terminal of a tab, the tab's first agent
-    excepted, as nerdr's TUI does. The app sends `close_pane`
-    `{"target":…}`, and says plainly what a nerdr without it answers
-    (`no op`);
+  `review`, passed on by the connector as they are; closing one agent
+  or terminal, `close_pane`, with nerdr-dev/nerdr#159.) For the app:
   - an event when an agent's or terminal's screen changes. The app reads
     an open screen once a second instead;
   - what an agent asks, as its choices and the keys to them. The app
