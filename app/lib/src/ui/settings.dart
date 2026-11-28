@@ -188,7 +188,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       const Text(
         'When an agent asks something or is done, and when nerdr asks. Each '
         'server needs nerdr-mobile watch to run on it, with a relay; the '
-        'app cannot tell whether it does.',
+        'app cannot tell whether it does. The bell on the home screen mutes '
+        'them on every server at once.',
       ),
       for (final s in scope.hub.sessions) ...[
         if (many)

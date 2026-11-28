@@ -183,6 +183,8 @@ class Settings {
   static const _hostKeysKey = 'host_keys';
   static const _devicesKey = 'push_devices';
   static const _nameKey = 'device_name';
+  static const _mutedKey = 'push_muted';
+  static const _owedKey = 'push_owed';
   static const _sshKey = 'ssh_ed25519';
   static const _voiceKey = 'voice';
   static String _voiceApiKey(String provider) => 'voice_api_key_$provider';
@@ -244,6 +246,7 @@ class Settings {
         if (s.id != id) s,
     ]);
     await setPushDevice(id, null);
+    await setPushOwed(id, null);
   }
 
   Map<String, String> get _hostKeys {
@@ -291,6 +294,33 @@ class Settings {
       all[server] = device;
     }
     return _prefs.setString(_devicesKey, jsonEncode(all));
+  }
+
+  /// Whether the user muted this device's notifications on every server,
+  /// with the button on the home screen.
+  bool get muted => _prefs.getBool(_mutedKey) ?? false;
+
+  Future<void> setMuted(bool muted) => _prefs.setBool(_mutedKey, muted);
+
+  Map<String, bool> get _owed {
+    final s = _prefs.getString(_owedKey);
+    if (s == null) return {};
+    return (jsonDecode(s) as Map<String, dynamic>).cast<String, bool>();
+  }
+
+  /// Whether server's connector is still to be told to turn this device's
+  /// notifications on or off, because it was not reached when the user
+  /// muted or unmuted them; null when there is nothing to tell it.
+  bool? pushOwed(String server) => _owed[server];
+
+  Future<void> setPushOwed(String server, bool? on) {
+    final all = _owed;
+    if (on == null) {
+      all.remove(server);
+    } else {
+      all[server] = on;
+    }
+    return _prefs.setString(_owedKey, jsonEncode(all));
   }
 
   /// The Firebase project of the user's own, if one is chosen; null for
