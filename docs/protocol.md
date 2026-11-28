@@ -214,6 +214,10 @@ notifications are retracted.
   (Closing a tab, terminals, agents and reviews came with
   nerdr-dev/nerdr#116: `close_tab`, `new_terminal`, `new_agent`,
   `review`, passed on by the connector as they are.) For the app:
+  - closing one agent or terminal of a tab, the tab's first agent
+    excepted, as nerdr's TUI does. The app sends `close_pane`
+    `{"target":…}`, and says plainly what a nerdr without it answers
+    (`no op`);
   - an event when an agent's or terminal's screen changes. The app reads
     an open screen once a second instead;
   - what an agent asks, as its choices and the keys to them. The app
