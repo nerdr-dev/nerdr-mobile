@@ -86,7 +86,14 @@ class _HomeScreenState extends State<HomeScreen> {
         ];
         return Scaffold(
           appBar: AppBar(
-            title: Text(hub.needsYou > 0 ? 'nerdr (${hub.needsYou})' : 'nerdr'),
+            title: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Image.asset('assets/nerdr.png', width: 28, height: 28),
+                const SizedBox(width: 10),
+                Text(hub.needsYou > 0 ? 'nerdr (${hub.needsYou})' : 'nerdr'),
+              ],
+            ),
             actions: [
               LinkChip(hub.link, error: hub.error),
               IconButton(
