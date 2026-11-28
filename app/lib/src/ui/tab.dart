@@ -137,7 +137,7 @@ class TabScreen extends StatelessWidget {
                         '${a.messagesWaiting} message${a.messagesWaiting == 1 ? '' : 's'} waiting',
                     ].join(', '),
                   ),
-                  trailing: const Icon(Icons.chevron_right),
+                  trailing: _trailing(context, t, a.id),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => AgentScreen(place: place, agentId: a.id),
@@ -189,7 +189,7 @@ class TabScreen extends StatelessWidget {
                   ),
                   title: Text(term.name),
                   subtitle: term.command.isEmpty ? null : Text(term.command),
-                  trailing: const Icon(Icons.chevron_right),
+                  trailing: _trailing(context, t, term.id),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => AgentScreen(
@@ -207,6 +207,21 @@ class TabScreen extends StatelessWidget {
       },
     );
   }
+
+  /// The end of an agent's or terminal's row: a button to close it, but
+  /// for the tab's first agent, and the way to it.
+  Widget _trailing(BuildContext context, NerdrTab t, String id) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (TabActions.canClosePane(t, id))
+        IconButton(
+          icon: const Icon(Icons.close),
+          tooltip: 'Close',
+          onPressed: () => TabActions(context, place, t).closePane(id),
+        ),
+      const Icon(Icons.chevron_right),
+    ],
+  );
 
   Widget _header(BuildContext context, String title) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),

@@ -254,6 +254,25 @@ def handle(req):
         screens[pid] = [f"Starting {agent['kind']}…"] + ([f"> {req['task']}"] if req.get("task") else [])
         event({"event": "agent", "tab_id": tab["id"], "name": tab["name"], "agent": agent, "was": ""})
         return {"id": pid}
+    if op == "close_pane":
+        # As nerdr: any agent or terminal but the tab's first agent.
+        target = req.get("target")
+        for tab in tabs:
+            if target == tab["id"]:
+                raise ValueError(f"{tab['agents'][0]['num']}:{tab['agents'][0]['kind']} is the tab's "
+                                 "first agent: it stays as long as the tab; close the tab")
+            terms = tab.get("terminals", [])
+            if any(x["id"] == target for x in terms):
+                tab["terminals"] = [x for x in terms if x["id"] != target]
+            elif any(a["id"] == target for a in tab["agents"]):
+                tab["agents"] = [a for a in tab["agents"] if a["id"] != target]
+                event({"event": "waiting", "waiting": waiting()})
+            else:
+                continue
+            screens.pop(target, None)
+            event({"event": "tab", "tab": tab})
+            return None
+        raise ValueError(f"there is no agent or terminal {target!r}")
     if op == "review":
         t, a = find(req.get("agent"))
         if a is None:

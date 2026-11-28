@@ -8,8 +8,9 @@ import 'common.dart';
 import 'tab_strip.dart';
 
 /// What can be done to a tab from the app: a terminal, another agent, a
-/// review, closing it. These are ops nerdr's API gained after the rest
-/// (new_terminal, new_agent, review, close_tab; nerdr-dev/nerdr#116); an
+/// review, closing it or one of its panes. These are ops nerdr's API
+/// gained after the rest (new_terminal, new_agent, review, close_tab;
+/// nerdr-dev/nerdr#116; close_pane, nerdr-dev/nerdr#159); an
 /// older nerdr answers them with "no op", which is said plainly. Their
 /// errors are sentences for people, shown as they come.
 class TabActions {
@@ -129,6 +130,58 @@ class TabActions {
       // not, as "nothing to review".
       if (context.mounted) showError(context, 'Asked for a review.');
     } catch (_) {}
+  }
+
+  /// Whether the agent or terminal id of tab can be closed by itself: all
+  /// but the tab's first agent, which has the tab's own ID and goes only
+  /// with the tab, as in nerdr.
+  static bool canClosePane(NerdrTab tab, String id) =>
+      id != tab.id &&
+      (tab.agents.any((a) => a.id == id) ||
+          tab.terminals.any((t) => t.id == id));
+
+  /// Closes the agent or terminal id of the tab, stopping what runs in
+  /// it, once the user has said so; true when it is closed. An agent's
+  /// conversation is kept by its program, as when nerdr closes it.
+  Future<bool> closePane(String id) async {
+    if (!canClosePane(tab, id)) return false;
+    final agent = tab.agents.where((a) => a.id == id).firstOrNull;
+    final term = tab.terminals.where((t) => t.id == id).firstOrNull;
+    final name = agent != null
+        ? agent.label
+        : (term!.name.isEmpty ? 'the terminal' : term.name);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Close $name?'),
+        content: Text(
+          agent != null
+              ? 'This stops the agent. Its conversation is kept by '
+                    '${agent.kind}.'
+              : 'This stops what runs in the terminal.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !context.mounted) return false;
+    try {
+      await _request('close_pane', {'target': id});
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Closes the tab, once the user has said so; true when it is closed.

@@ -602,6 +602,7 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
         'agent' => actions().newAgent(),
         'review' => actions().review(),
         'preview' => pickPreview(context, widget.place, tab!),
+        'close' => _close(tab!),
         'tab' => Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => TabScreen(place: widget.place, tabId: tab!.id),
@@ -642,6 +643,16 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
             title: Text('Preview…'),
           ),
         ),
+        if (tab != null && TabActions.canClosePane(tab, target))
+          PopupMenuItem(
+            value: 'close',
+            child: ListTile(
+              leading: const Icon(Icons.close),
+              title: Text(
+                widget.agentId == null ? 'Close terminal…' : 'Close agent…',
+              ),
+            ),
+          ),
         const PopupMenuDivider(),
         PopupMenuItem(
           value: 'tab',
@@ -659,6 +670,21 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
           ),
         ),
       ],
+    );
+  }
+
+  /// Closes the pane shown, once the user has said so, and goes to the
+  /// tab's first agent, which is always there.
+  Future<void> _close(NerdrTab tab) async {
+    final closed = await TabActions(
+      context,
+      widget.place,
+      tab,
+    ).closePane(target);
+    if (!closed || !mounted) return;
+    switchTo(
+      context,
+      AgentScreen(place: widget.place, agentId: tab.id, tabId: tab.id),
     );
   }
 
