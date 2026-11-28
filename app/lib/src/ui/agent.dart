@@ -12,6 +12,7 @@ import '../voice/voice_config.dart';
 import 'agent_input.dart';
 import 'common.dart';
 import 'preview.dart';
+import 'spinoff.dart';
 import 'tab.dart';
 import 'tab_actions.dart';
 import 'tab_strip.dart';
@@ -552,6 +553,16 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
           ),
           body: Column(
             children: [
+              // What the agent waits on is nerdr's, not on its screen.
+              if (f != null &&
+                  tab?.spinoff != null &&
+                  tab!.ownAgent?.id == widget.agentId)
+                SpinoffBanner(
+                  f,
+                  tab,
+                  // A third of what the keyboard leaves at most.
+                  maxHeight: max(0.0, mq.size.height - keyboard) / 3,
+                ),
               if (error != null)
                 MaterialBanner(
                   content: Text(error!),
