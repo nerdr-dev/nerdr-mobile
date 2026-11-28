@@ -126,7 +126,13 @@ Lines with an `event` field and no `id`.
 | `event` | Fields | When |
 |---|---|---|
 | `folder` | `folder`, `machine`, `running`, `nerdr`, `error`, `key`, `gone` | nerdr in a folder, or on another machine, was reached, or no longer is, or a folder was found. The connector keeps trying. With `gone` true, a machine left `[[servers]]` and is followed no longer: forget it |
-| nerdr's own | as in nerdr's API, plus `folder`, and `machine` for another machine | `agent`, `waiting`, `tab_opened`, `tab_closed`, `tab`, `question`, `answered`, `notice`, `lost` |
+| nerdr's own | as in nerdr's API, plus `folder`, and `machine` for another machine | `agent`, `waiting`, `tab_opened`, `tab_closed`, `tab`, `question`, `answered`, `spinoff`, `notice`, `lost` |
+
+A tab whose agent asked to have parts of its work split off into new
+tabs has `spinoff` in `state`, and a `spinoff` event when that changes
+(null when it is gone through). The app answers each part, the first
+first, with nerdr's `spinoff_create` or `spinoff_skip`, which the
+connector passes on as it does every op of nerdr's.
 
 To follow along: wait for a `folder` event with `running` true, ask that
 folder for `state`, and apply its events. Ask for `state` again after

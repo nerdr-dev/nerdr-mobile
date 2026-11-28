@@ -12,6 +12,7 @@ import 'agent.dart';
 import 'common.dart';
 import 'new_tab.dart';
 import 'settings.dart';
+import 'spinoff.dart';
 import 'tab.dart';
 
 /// The waiting list, and the tabs, of every folder of every server.
@@ -180,15 +181,23 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!f.running || f.state == null) {
       return [?header, if (f.running) const LinearProgressIndicator()];
     }
-    final waiting = f.waiting;
+    // An agent waiting only for its parts to be gone through is shown by
+    // them, not as one that asks on its screen.
+    final waiting = [
+      for (final w in f.waiting)
+        if (!f.waitsForSpinoff(w)) w,
+    ];
+    final spinoffs = f.spinoffs;
+    final needs =
+        f.questions.isNotEmpty || spinoffs.isNotEmpty || waiting.isNotEmpty;
     return [
       ?header,
-      if (f.questions.isNotEmpty || waiting.isNotEmpty)
-        _Section('Needs you', trailing: many ? null : _FolderMenu(f)),
-      if (f.questions.isNotEmpty || waiting.isNotEmpty)
+      if (needs) _Section('Needs you', trailing: many ? null : _FolderMenu(f)),
+      if (needs)
         GroupCard(
           children: [
             for (final q in f.questions) _QuestionCard(f, q),
+            for (final t in spinoffs) SpinoffCard(f, t),
             for (final w in waiting)
               ListTile(
                 leading: AgentStateIcon(w.agent.state),
@@ -205,12 +214,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
           ],
         ),
-      _Section(
-        'Tabs',
-        trailing: many || f.questions.isNotEmpty || waiting.isNotEmpty
-            ? null
-            : _FolderMenu(f),
-      ),
+      _Section('Tabs', trailing: many || needs ? null : _FolderMenu(f)),
       if (f.tabs.isEmpty) const _Empty('No tabs.'),
       for (final g in tabsByRepo(f.tabs)) ...[
         _RepoHeader(g.repo.isEmpty ? 'No repository' : g.repo, g.tabs),

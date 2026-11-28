@@ -86,6 +86,17 @@ class FolderState {
         : [...listed.sublist(0, at), ...asking, ...listed.sublist(at)];
   }
 
+  /// The tabs whose agent waits for the user to go through the parts it
+  /// split off.
+  List<NerdrTab> get spinoffs => [
+    for (final t in tabs)
+      if (t.spinoff != null) t,
+  ];
+
+  /// Whether w waits only for its tab's spinoff, which is shown for it.
+  bool waitsForSpinoff(TabAgent w) =>
+      w.tab.spinoff != null && w.tab.ownAgent?.id == w.agent.id;
+
   TabAgent? find(String agentId) {
     for (final t in tabs) {
       for (final a in t.agents) {
@@ -144,6 +155,10 @@ class FolderState {
         }
       case 'tab_closed':
         s.tabs.removeWhere((t) => t.id == j['tab_id']);
+      case 'spinoff':
+        final i = s.tabs.indexWhere((t) => t.id == j['tab_id']);
+        if (i < 0) return true;
+        s.tabs[i] = s.tabs[i].withSpinoff(Spinoff.fromJsonOrNull(j['spinoff']));
       case 'question':
         final q = j['question'];
         if (q is! Map<String, dynamic>) return true;

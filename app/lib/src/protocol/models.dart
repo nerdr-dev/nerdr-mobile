@@ -203,6 +203,7 @@ class NerdrTab {
     this.agents = const [],
     this.branches = const [],
     this.terminals = const [],
+    this.spinoff,
   });
 
   final String id;
@@ -215,6 +216,11 @@ class NerdrTab {
   final List<Branch> branches;
   final List<Terminal> terminals;
 
+  /// The parts its agent asked to have split off into new tabs, while
+  /// the user is yet to go through them; null when none wait, or from a
+  /// nerdr that does not say.
+  final Spinoff? spinoff;
+
   factory NerdrTab.fromJson(Map<String, dynamic> j) => NerdrTab(
     id: j['id'] as String? ?? '',
     name: j['name'] as String? ?? '',
@@ -225,6 +231,7 @@ class NerdrTab {
     agents: _list(j['agents'], Agent.fromJson),
     branches: _list(j['branches'], Branch.fromJson),
     terminals: _list(j['terminals'], Terminal.fromJson),
+    spinoff: Spinoff.fromJsonOrNull(j['spinoff']),
   );
 
   /// The repositories of the tab's branches, sorted and joined, as in
@@ -258,7 +265,19 @@ class NerdrTab {
     return best;
   }
 
-  NerdrTab copyWith({String? name, List<Agent>? agents}) => NerdrTab(
+  NerdrTab copyWith({String? name, List<Agent>? agents}) =>
+      _with(name: name ?? this.name, agents: agents ?? this.agents);
+
+  /// The tab with s as its spinoff, which may be none.
+  NerdrTab withSpinoff(Spinoff? s) =>
+      _with(spinoff: s, clearSpinoff: s == null);
+
+  NerdrTab _with({
+    String? name,
+    List<Agent>? agents,
+    Spinoff? spinoff,
+    bool clearSpinoff = false,
+  }) => NerdrTab(
     id: id,
     name: name ?? this.name,
     dir: dir,
@@ -268,7 +287,11 @@ class NerdrTab {
     agents: agents ?? this.agents,
     branches: branches,
     terminals: terminals,
+    spinoff: clearSpinoff ? null : spinoff ?? this.spinoff,
   );
+
+  /// The tab's own agent: the first that is not a reviewer.
+  Agent? get ownAgent => agents.where((a) => !a.reviewer).firstOrNull;
 }
 
 int _byName(String a, String b) {
@@ -361,6 +384,101 @@ class Question {
     repos: _strings(j['repos']),
     until: DateTime.tryParse(j['until'] as String? ?? ''),
   );
+}
+
+/// A part of its work an agent asks to have split off into a tab of its
+/// own: the user names the branch, picks the agent, or skips it.
+class SpinoffPart {
+  SpinoffPart({
+    required this.id,
+    required this.branch,
+    this.summary = '',
+    this.commits = const [],
+    this.repos = const [],
+    this.inRepos = const [],
+    this.sandboxed = false,
+    this.promptReady = false,
+    this.kinds,
+    this.kind = '',
+  });
+
+  final String id;
+
+  /// The branch the agent proposes.
+  final String branch;
+  final String summary;
+
+  /// The commits the new branch can start with.
+  final List<String> commits;
+  final List<String> repos;
+
+  /// With no repos named, those of the tab's its commits are in.
+  final List<String> inRepos;
+
+  /// Sent from an agent in a sandbox: only an agent in one may take it.
+  final bool sandboxed;
+
+  /// Whether the agent has sent the part's prompt yet: its tab cannot be
+  /// made before.
+  final bool promptReady;
+
+  /// The agents that may run in its tab, null from a nerdr that does not
+  /// say; and the one nerdr picks, "" when there is none.
+  final List<String>? kinds;
+  final String kind;
+
+  factory SpinoffPart.fromJson(Map<String, dynamic> j) => SpinoffPart(
+    id: j['id'] as String? ?? '',
+    branch: j['branch'] as String? ?? '',
+    summary: j['summary'] as String? ?? '',
+    commits: _strings(j['commits']),
+    repos: _strings(j['repos']),
+    inRepos: _strings(j['in_repos']),
+    sandboxed: j['sandboxed'] as bool? ?? false,
+    promptReady: j['prompt_ready'] as bool? ?? false,
+    kinds: j['kinds'] is List ? _strings(j['kinds']) : null,
+    kind: j['kind'] as String? ?? '',
+  );
+
+  /// The agents its tab can be made with, of those there are.
+  List<String> kindsOf(List<String> available) => kinds ?? available;
+}
+
+/// The parts of a tab's work waiting for the user to go through, one at
+/// a time, the first first.
+class Spinoff {
+  Spinoff({required this.parts, this.done = 0, this.busy = '', this.failed});
+
+  final List<SpinoffPart> parts;
+
+  /// How many of the plan's parts were gone through already.
+  final int done;
+
+  /// What nerdr is doing about the first, as "making fix-a…"; "" when
+  /// nothing.
+  final String busy;
+
+  /// Why the first one's tab could not be made, to put right.
+  final ({String branch, String err})? failed;
+
+  SpinoffPart? get first => parts.firstOrNull;
+
+  static Spinoff? fromJsonOrNull(Object? v) {
+    if (v is! Map<String, dynamic>) return null;
+    final f = v['failed'];
+    final s = Spinoff(
+      parts: _list(v['parts'], SpinoffPart.fromJson),
+      done: _int(v['done']),
+      busy: v['busy'] as String? ?? '',
+      failed: f is Map<String, dynamic>
+          ? (
+              branch: f['branch'] as String? ?? '',
+              err: f['err'] as String? ?? '',
+            )
+          : null,
+    );
+    return s.parts.isEmpty ? null : s;
+  }
 }
 
 /// A repository a tab can be made in.
