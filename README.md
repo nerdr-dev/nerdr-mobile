@@ -205,11 +205,15 @@ In short: make a Firebase project, add an Android app to it with the
 package `app.nerdr.mobile`, download its `google-services.json` and
 import it in the app's settings, then restart the app. Generate a service
 account key for the project (Project settings → Service accounts), and
-run the relay with it and `watch` with the relay:
+run the relay with it and `watch` with the relay. The relay is on the
+[releases page](https://github.com/nerdr-dev/nerdr-mobile/releases) as
+`nerdr-relay-OS-ARCH.tar.gz`, or build it with `cd relay && go build -o
+nerdr-relay ./cmd/nerdr-relay`:
 
 ```sh
-cd relay && go build -o nerdr-relay ./cmd/nerdr-relay
-./nerdr-relay --data ~/.local/share/nerdr-relay --fcm KEYFILE
+curl -fsSL https://github.com/nerdr-dev/nerdr-mobile/releases/latest/download/nerdr-relay-linux-amd64.tar.gz |
+  tar -xz -C ~/.local/bin nerdr-relay
+nerdr-relay --data ~/.local/share/nerdr-relay --fcm KEYFILE
 nerdr-mobile watch --relay http://127.0.0.1:8787
 ```
 
@@ -278,10 +282,14 @@ tabs whose agents work, ask and finish by themselves:
 
 ### Releasing
 
-Push a tag, `git tag v0.1.0 && git push origin v0.1.0`, and
-[the release workflow](.github/workflows/release.yml) builds the
-connector for Linux and macOS, the signed APK and the unsigned IPA, and
-puts them on one GitHub release with `checksums.txt`. It needs these
+Each merge to `main` is released by
+[the release workflow](.github/workflows/release.yml), as the next patch
+version after the newest `vX.Y.Z` tag (`v0.1.0` for the first); a change
+of only Markdown or `docs/` is not. For a new minor or major version,
+push its tag yourself: `git tag v0.2.0 && git push origin v0.2.0`. It
+builds the connector and the relay for Linux and macOS, the signed APK
+and the unsigned IPA, tags the commit once they have passed, and puts
+them on one GitHub release with `checksums.txt`. It needs these
 secrets:
 
 | Secret | What |

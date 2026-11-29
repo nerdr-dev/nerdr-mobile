@@ -6,6 +6,9 @@ connectors. Today it is the push gateway only: it takes notifications
 from connectors and sends them to phones through Firebase Cloud
 Messaging, whose keys a connector on a user's machine must not hold.
 
+It is on the [releases page](https://github.com/nerdr-dev/nerdr-mobile/releases)
+as `nerdr-relay-OS-ARCH.tar.gz`, for Linux and macOS; or build it:
+
 ```sh
 go build -o nerdr-relay ./cmd/nerdr-relay
 ./nerdr-relay [--listen 127.0.0.1:8787] [--data DIR] [--fcm KEYFILE]
