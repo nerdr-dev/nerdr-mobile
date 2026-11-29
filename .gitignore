@@ -4,3 +4,11 @@
 .DS_Store
 /dist/
 /dist-app/
+
+# Secrets and data of an installation, never of the repository:
+# the Firebase service account key the relay takes as --fcm (the console
+# names it PROJECT-firebase-adminsdk-….json), and the devices the relay
+# keeps in its --data folder.
+*firebase-adminsdk*.json
+*service-account*.json
+devices.json

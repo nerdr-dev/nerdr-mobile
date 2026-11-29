@@ -1,7 +1,8 @@
-# Release build: the connector for Linux and macOS as archives, and the
-# app as an Android APK and an unsigned iOS IPA, on one GitHub release,
-# with checksums and a Homebrew cask. Run by .github/workflows/release.yml when a v* tag is
-# pushed; that workflow builds the APK and the IPA first, into dist-app/.
+# Release build: the connector and the relay for Linux and macOS as
+# archives, and the app as an Android APK and an unsigned iOS IPA, on one
+# GitHub release, with checksums and a Homebrew cask for the connector.
+# Run by .github/workflows/release.yml on each merge to main and each v*
+# tag; that workflow builds the APK and the IPA first, into dist-app/.
 version: 2
 
 project_name: nerdr-mobile
@@ -9,9 +10,11 @@ project_name: nerdr-mobile
 before:
   hooks:
     - sh -c "cd connector && go mod tidy -diff"
+    - sh -c "cd relay && go mod tidy -diff"
 
 builds:
-  - dir: connector
+  - id: nerdr-mobile
+    dir: connector
     main: ./cmd/nerdr-mobile
     binary: nerdr-mobile
     env:
@@ -22,9 +25,24 @@ builds:
       - -trimpath
     ldflags:
       - -s -w -X main.version={{ .Tag }}
+  # The push gateway, for those who run one of their own; see relay/README.md.
+  - id: nerdr-relay
+    dir: relay
+    main: ./cmd/nerdr-relay
+    binary: nerdr-relay
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
-  - formats: [tar.gz]
+  - id: nerdr-mobile
+    ids: [nerdr-mobile]
+    formats: [tar.gz]
     # No version in the name, so releases/latest/download/<name> always
     # points at the newest release; install.sh relies on this.
     name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"
@@ -32,6 +50,14 @@ archives:
       - LICENSE
       - NOTICE
       - README.md
+  - id: nerdr-relay
+    ids: [nerdr-relay]
+    formats: [tar.gz]
+    name_template: "nerdr-relay-{{ .Os }}-{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - relay/README.md
 
 checksum:
   name_template: checksums.txt
@@ -47,7 +73,8 @@ changelog:
 
 # A cask in nerdr-dev/homebrew-tap: brew install nerdr-dev/tap/nerdr-mobile.
 homebrew_casks:
-  - repository:
+  - ids: [nerdr-mobile]
+    repository:
       owner: nerdr-dev
       name: homebrew-tap
       token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'
