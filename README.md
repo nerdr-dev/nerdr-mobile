@@ -285,7 +285,8 @@ tabs whose agents work, ask and finish by themselves:
 Each merge to `main` is released by
 [the release workflow](.github/workflows/release.yml), as the next patch
 version after the newest `vX.Y.Z` tag (`v0.1.0` for the first); a change
-of only Markdown or `docs/` is not. For a new minor or major version,
+of only Markdown or `docs/` is not, but can be released by hand from
+*Actions → Release → Run workflow*. For a new minor or major version,
 push its tag yourself: `git tag v0.2.0 && git push origin v0.2.0`. It
 builds the connector and the relay for Linux and macOS, the signed APK
 and the unsigned IPA, tags the commit once they have passed, and puts
