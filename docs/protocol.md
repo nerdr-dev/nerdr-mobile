@@ -22,9 +22,9 @@ The connector speaks first, with the welcome:
 
 `folders` are the folders the connector serves so far; each has a nerdr
 of its own. Started with no folder named, the connector serves every
-folder nerdr runs in on the machine: those nerdr runs in when the app
-connects are in the welcome, and a new one arrives later with a `folder`
-event.
+folder nerdr runs in on the machine: those nerdr says within five
+seconds of the app connecting are in the welcome, and the rest, and new
+ones, arrive later with a `folder` event.
 
 The app connects to several connectors at once, one on each of its
 servers. IDs mean something on their own connector only, and a folder
@@ -55,7 +55,7 @@ app cannot forward a port to another.
 
 - `id` is any JSON value, sent back with the answer.
 - `folder` says which nerdr the request is for. It can be left out when
-  the connector serves one folder. `machine` says it is one of the
+  the connector serves one folder, but not for `start`. `machine` says it is one of the
   [other machines](#other-machines); its `folder` is then not needed.
 - The answer is `{"id":…,"result":…}` or `{"id":…,"error":"…"}`; the
   error is a sentence for people.
@@ -72,7 +72,7 @@ app cannot forward a port to another.
 | `publish_repo` | Pushes a repository nerdr knows in `folder`, named as `repos` names it in `repo`, to GitHub: `branch`, a tab's, and first its base, as nerdr finds it (the branch it was stacked on, else origin's default, `main` or `master`; never what the main checkout is on). One with no `origin` is first made on GitHub with `gh`, as `github` says, `"private"` or `"public"`, with `description`; an `origin` must be one repository on github.com, every URL of it. With `pr` true, a pull request of `branch` is opened, unless one is open. `{"url":…,"made":true,"pushed":["main","start"],"pr":…,"pr_was_open":false,"uncommitted":2}`: `url` without credentials; `uncommitted` how many files in the branch's worktree have changes not committed, and so not pushed, or `uncommitted_error` why that could not be told; `local_error` what of the push could not be noted in the repository (origin's tracking refs, the branches' upstream, set as `git push -u` would). git runs as nerdr's gitsafe runs it: its folders pinned from the main checkout, no hooks or fsmonitor; a repository whose own config names a program to run is refused. The push reads none of the repository's config: the commits are named once and pushed, all or none (`--atomic`), over ssh or https, to the URL of the repository origin names, from a repository of the connector's own that borrows the objects. Requests sent meanwhile wait |
 | `publish_where` | Where `publish_repo` would push the repository `repo` of `folder`: `{"repo":"you/shop","url":"https://github.com/you/shop"}`, the repository on GitHub its `origin` names, or `{}` when it has no `origin` and would first be made. For the app to show before it asks for the push: the repository's config says it, and an agent can write that. The app then sends `repo`'s value, or `""`, as `to` with `publish_repo`, which is refused when `origin` names another by then |
 | `push_register`, `push_set`, `push_unregister`, `push_devices` | The devices that are notified; see [Notifications](#notifications) |
-| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `view`, `unview`, `scroll`, `close_pane`, `quit` |
+| anything else | Passed to nerdr's API in `folder`, with the other fields as its parameters, and answered with nerdr's answer: `state`, `read`, `send`, `type`, `answer`, `seen`, `wake`, `repos`, `new_tab`, `new_terminal`, `new_agent`, `review`, `close_tab`, `close_pane`, `spinoff_create`, `spinoff_skip`, `view`, `unview`, `scroll`, `quit` |
 
 `subscribe` is refused: the connector subscribes to every folder itself.
 
@@ -182,7 +182,8 @@ agent shows, or the text of nerdr's question: those can hold code and
 secrets, and a notification passes through Google and Apple. The app
 fetches the rest over the protocol when it is opened.
 
-Each message reaches the app as data, every value a string:
+Each message reaches the app as data, every value a string (to the
+relay, `badge` and `agent_num` are sent as numbers):
 
 | Field | Is |
 |---|---|
@@ -224,6 +225,7 @@ notifications are retracted.
   - an event when an agent's or terminal's screen changes. The app reads
     an open screen once a second instead;
   - what an agent asks, as its choices and the keys to them. The app
-    offers the usual keys without knowing which the question takes. For notifications: whether you are at nerdr
-  yourself. Without it a phone is notified of what you are looking at,
-  if you do not answer within the connector's delay.
+    offers the usual keys without knowing which the question takes.
+- For notifications: whether you are at nerdr yourself. Without it a
+  phone is notified of what you are looking at, if you do not answer
+  within the connector's delay.
