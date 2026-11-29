@@ -205,14 +205,14 @@ In short: make a Firebase project, add an Android app to it with the
 package `app.nerdr.mobile`, download its `google-services.json` and
 import it in the app's settings, then restart the app. Generate a service
 account key for the project (Project settings → Service accounts), and
-run the relay with it and `watch` with the relay. The relay is on the
+run the relay with it and `watch` with the relay. The installer puts
+`nerdr-relay` in `~/.local/bin` too with `--relay`; it is also on the
 [releases page](https://github.com/nerdr-dev/nerdr-mobile/releases) as
 `nerdr-relay-OS-ARCH.tar.gz`, or build it with `cd relay && go build -o
 nerdr-relay ./cmd/nerdr-relay`:
 
 ```sh
-curl -fsSL https://github.com/nerdr-dev/nerdr-mobile/releases/latest/download/nerdr-relay-linux-amd64.tar.gz |
-  tar -xz -C ~/.local/bin nerdr-relay
+curl -fsSL https://nerdr.app/install-mobile.sh | sh -s -- --relay
 nerdr-relay --data ~/.local/share/nerdr-relay --fcm KEYFILE
 nerdr-mobile watch --relay http://127.0.0.1:8787
 ```
