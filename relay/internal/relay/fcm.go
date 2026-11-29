@@ -25,8 +25,8 @@ import (
 // FCM sends through Firebase Cloud Messaging's HTTP v1 API, to Android
 // and, through Firebase's APNs key, to iOS.
 //
-// Not yet tried against Firebase itself, only against a stand-in built
-// from its documentation.
+// Tried against Firebase itself on Android (see live_test.go); not yet
+// on iOS.
 type FCM struct {
 	// URL is where messages are sent; for a test.
 	URL string

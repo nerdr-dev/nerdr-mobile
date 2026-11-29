@@ -8,34 +8,47 @@ agents wait for you, read what they ask, answer them, and start new work,
 away from your desk.**
 
 nerdr-mobile is a companion to nerdr, not a tool of its own. It needs
-nerdr running on a machine you can reach over SSH: the app shows the
-tabs, agents and questions of that nerdr, and nothing works without it.
+nerdr on a machine you can reach over SSH: the app shows the tabs,
+agents and questions of that nerdr, and does nothing without it.
 If you do not use nerdr yet, [start there](https://nerdr.app/start/install/).
 
 <p>
   <img src="docs/screenshots/home.png" width="240" alt="The waiting list: the agents that ask and those that are done, across folders and tabs">
   <img src="docs/screenshots/agent.png" width="240" alt="An agent's screen, with its question and the keys to answer with">
-  <img src="docs/screenshots/tabs.png" width="240" alt="A folder's tabs, with their agents, branches and status">
+  <img src="docs/screenshots/tabs.png" width="240" alt="A tab, with its agents, terminals, branch and status">
 </p>
 
 ## What it does
 
 - **The waiting list**: nerdr's own questions first, to answer yes or no,
-  then the agents that ask something, then those that are done.
+  then the parts an agent asks to split off into new tabs, then the
+  agents that ask something, then those that are done; the tabs below,
+  by repository. A bell mutes this phone's notifications on every
+  server at once.
 - **An agent's screen**, as text, with keys to answer with (1, 2, 3,
   enter, esc, arrows, y, n…), text typed in, or a message queued for the
-  agent. Terminals the same way.
+  agent. Terminals the same way. A swipe past the end scrolls a program
+  that keeps its own screen, and a strip switches between a tab's agents
+  and terminals, or to another worktree that needs you.
 - **Tabs**: their agents, branches, pull requests and CI. Start a new tab,
   open a terminal or another agent in one, have an agent's work reviewed,
-  close a tab, wake one that sleeps.
+  close one agent or terminal, or the tab, wake one that sleeps.
+- **Spinoffs**: when an agent asks to split its work off into new tabs,
+  make a tab for each part, or skip it, as nerdr's own dialog does.
+- **Starting nerdr**: a folder where nerdr no longer runs, but has saved
+  tabs, is started again from the phone, with its tabs and agents; and
+  nerdr in a folder can be quit.
 - **A new repository**, from the phone: made on the machine with a first
-  commit, then a tab in it with an agent on its first task. Say it is a
-  web app, and the agent starts its dev server for a preview. When you
-  like it, push its branch to GitHub from the tab, which makes the
-  repository there first (with `gh` on the machine) and can open a pull
-  request.
+  commit, and on GitHub too if you like, then a tab in it with an agent
+  on its first task. Say it is a web app, and the agent is asked to start
+  its dev server for a preview. When you like it, push its branch to
+  GitHub from the tab, which makes the repository there first if it has
+  none, and can open a pull request. That works for any tab's branch,
+  and needs `gh` signed in on the machine (`gh auth login`).
 - **Previews** of a dev server on the machine, forwarded over the SSH
-  connection and shown in the app. No port is opened.
+  connection and shown in the app. No port is opened on the machine or
+  to the internet: only one on the phone's loopback, while it is shown
+  (see [what the phone is trusted with](#what-the-phone-is-trusted-with)).
 - **Speech**: hold the microphone and talk to an agent, with the phone's
   recognizer or your own provider's key.
 - **Several machines** at once, and the machines behind one, as nerdr's
@@ -71,7 +84,12 @@ curl -fsSL https://nerdr.app/install-mobile.sh | sh
 It puts `nerdr-mobile` in `~/.local/bin`. Or with Homebrew,
 `brew install nerdr-dev/tap/nerdr-mobile`, or with Go 1.27 or newer,
 `go install github.com/nerdr-dev/nerdr-mobile/connector/cmd/nerdr-mobile@latest`.
-The archives are also on the [releases page](https://github.com/nerdr-dev/nerdr-mobile/releases).
+The archives are also on the [releases page](https://github.com/nerdr-dev/nerdr-mobile/releases),
+for Linux and macOS, amd64 and arm64. The installer checks each download
+against the release's `checksums.txt`; `NERDR_MOBILE_VERSION=v0.1.0`
+picks a release instead of the latest, and `NERDR_MOBILE_INSTALL_DIR`
+another folder than `~/.local/bin`. `nerdr-mobile version` says which
+you have.
 
 SSH runs commands without your login shell's PATH, so the app looks for
 `nerdr-mobile` in `~/.local/bin`, `~/bin`, `~/go/bin`, `/usr/local/bin`
@@ -217,8 +235,18 @@ nerdr-relay --data ~/.local/share/nerdr-relay --fcm KEYFILE
 nerdr-mobile watch --relay http://127.0.0.1:8787
 ```
 
+`watch` takes what `serve` takes too: folders, to follow only those,
+and `--servers FOLDER`, to follow the machines behind this one; give it
+the same as the app's command for that server. Run it as the same user
+as `serve`: both keep the devices and the connector's key in
+`~/.config/nerdr-mobile` (`~/Library/Application Support/nerdr-mobile`
+on macOS). The relay keeps its own in `--data`, the folder it runs in
+if left out.
+
 Without `--relay`, `watch` prints each message as a line of JSON, to see
-what it would send. To keep it running, make it a service, for example
+what it would send. Those lines have the folder's path and the machine
+as they are; what goes to the relay has the folder only as a salted
+hash, and no machine. To keep it running, make it a service, for example
 with systemd in `~/.config/systemd/user/nerdr-mobile.service`:
 
 ```ini
@@ -243,8 +271,10 @@ More on Firebase in the app, and on building it in, is in
 
 ## State
 
-Early. Notifications have not reached a real phone yet, and the iPhone
-app has none: it is built in CI, but not yet tried on a phone.
+Early. Notifications have been tried on Android, with the released app
+and a real Firebase project (see [the relay](relay/README.md#tried-and-not-yet));
+the iPhone app has none, and is built in CI, but not yet tried on a
+phone.
 The protocol between app and connector may still change: use the same
 release of both.
 
@@ -262,23 +292,28 @@ API lacks is added to the API in nerdr's repository.
 
 ### Build and test
 
+From the repository's root:
+
 ```sh
-cd connector && go build -o nerdr-mobile ./cmd/nerdr-mobile && go test ./...
-cd relay && go test ./...
-cd app && flutter test && flutter build apk --debug
-cd app && flutter build ios --no-codesign   # on a Mac
+(cd connector && go build -o nerdr-mobile ./cmd/nerdr-mobile && go test ./...)
+(cd relay && go test ./...)
+(cd app && flutter test && flutter build apk --debug)
+(cd app && flutter build ios --no-codesign)   # on a Mac
 ```
 
 Try the connector by hand, from a terminal that is not one of nerdr's
 own (nerdr refuses its agents and terminals the API):
 
 ```sh
-echo '{"id":1,"op":"folders"}' | ./nerdr-mobile serve
+echo '{"id":1,"op":"folders"}' | connector/nerdr-mobile serve
 ```
 
 To try the app without nerdr, `app/tool/fake_nerdr.py` plays it, with two
 tabs whose agents work, ask and finish by themselves:
-`nerdr-mobile serve --nerdr app/tool/fake_nerdr.py`.
+`connector/nerdr-mobile serve --nerdr app/tool/fake_nerdr.py`. Its
+repositories are in `FAKE_NERDR_ROOT`, `~/develop` if not set.
+`--nerdr` names the nerdr program to `serve` and `watch` whenever it is
+not on the PATH or in `~/.local/bin`.
 
 ### Releasing
 
