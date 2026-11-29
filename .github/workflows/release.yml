@@ -61,7 +61,9 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: "17"
+          # Not 17: with it, Android lint of firebase_core fails in the
+          # release build (NoSuchMethodError in lint's Java parser).
+          java-version: "21"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
