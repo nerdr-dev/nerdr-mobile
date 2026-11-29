@@ -10,6 +10,9 @@ on:
     branches: [main]
     paths-ignore: ["**/*.md", "docs/**"]
     tags: ["v*"]
+  # By hand, from main: Actions → Release → Run workflow. Released as a
+  # merge is, as the next patch version.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,6 +34,10 @@ jobs:
           fetch-depth: 0
       - id: v
         run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Release by hand only from main, not $GITHUB_REF_NAME"
+            exit 1
+          fi
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag="$GITHUB_REF_NAME"
           else

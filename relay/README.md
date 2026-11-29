@@ -20,24 +20,26 @@ go build -o nerdr-relay ./cmd/nerdr-relay
 - It speaks plain HTTP: run it on the connector's machine, or behind a
   proxy that adds TLS.
 
-## Not tried for real
+## Tried, and not yet
 
-The sending to Firebase is written from Firebase's documentation and
-tested against a stand-in for it (`internal/relay/relay_test.go`). There
-was no Firebase project or Apple developer account to try it with, so
-these are not known to work:
+Tried on Android with the released app (v0.1.0), through a relay with a
+real Firebase project:
 
-- FCM taking the messages as they are built in `internal/relay/fcm.go`.
-  Getting an access token with a real service account works, and FCM
-  answers each kind of message sent to a token that is not one with
-  `INVALID_ARGUMENT` for the token; with a real token it is not tried.
-  `internal/relay/live_test.go` sends for real:
-  `FCM_KEY=KEYFILE FCM_TOKEN=TOKEN go test -tags live -run Live -v ./internal/relay/`;
-- FCM's answer for a token that is no longer valid;
-- a notification showing on a phone, with the app's string and the
-  count, on Android and on iOS;
-- a `retract` taking a notification away. On iOS that needs the app to
-  be woken in the background, which iOS does not promise.
+- FCM takes the messages as `internal/relay/fcm.go` builds them, and a
+  `notify` shows on the phone with the app's string, also while the app
+  is not running; tapping it opens the agent;
+- a `retract` takes the notification away, as when the agent is answered
+  at the desk;
+- FCM's answer for a token that is no longer valid, after the app was
+  uninstalled: the relay forgets the device and says it is gone, and the
+  connector logs it.
+
+`internal/relay/live_test.go` sends for real:
+`FCM_KEY=KEYFILE FCM_TOKEN=TOKEN go test -tags live -run Live -v ./internal/relay/`.
+
+Not tried, as there is no APNs key in a Firebase project yet: anything on
+iOS, where a `retract` also needs the app to be woken in the background,
+which iOS does not promise.
 
 ## Setting up Firebase
 
