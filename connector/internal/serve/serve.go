@@ -8,6 +8,7 @@ package serve
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/ports"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/starter"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/upload"
 )
 
 // Protocol is the version of the app's protocol; 0 while it is a draft.
@@ -43,6 +45,9 @@ type Config struct {
 	Starter Starter
 	// Repos makes new repositories; nil if none can be made.
 	Repos RepoMaker
+	// Uploads keeps the files the app sends, for agents to read; nil if
+	// none are taken.
+	Uploads *upload.Store
 	// Salt is mixed into each nerdr's key, so that two connectors give
 	// the same folder different ones: the connector's, push.Salt.
 	Salt string
@@ -100,6 +105,10 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	cancelFind()
 	s.write(map[string]any{"protocol": Protocol, "connector": cfg.Version, "folders": s.fo.Folders()})
 	s.fo.Start(ctx)
+	if cfg.Uploads != nil {
+		// Files not yet whole when the app goes are of no use.
+		defer cfg.Uploads.Abort()
+	}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), maxLine)
 	for sc.Scan() {
@@ -175,7 +184,7 @@ func (s *server) handle(line []byte) reply {
 	case op == "":
 		r.Error = "the request has no op"
 		return r
-	case machine != "" && (op == "ports" || op == "stopped" || op == "start" || op == "new_repo" || op == "publish_repo" || op == "publish_where"):
+	case machine != "" && (op == "ports" || op == "stopped" || op == "start" || op == "new_repo" || op == "publish_repo" || op == "publish_where" || op == "upload"):
 		r.Error = op + " is for the connector's own machine only, not " + machine
 		return r
 	}
@@ -221,6 +230,13 @@ func (s *server) handle(line []byte) reply {
 		}
 	case "publish_where":
 		res, err := s.publishWhere(folder, req)
+		if err != nil {
+			r.Error = err.Error()
+		} else {
+			r.Result = res
+		}
+	case "upload":
+		res, err := s.upload(req)
 		if err != nil {
 			r.Error = err.Error()
 		} else {
@@ -393,6 +409,47 @@ func (s *server) repoPath(folder string, req map[string]json.RawMessage) (string
 		}
 	}
 	return "", fmt.Errorf("nerdr knows no repository %q here", name)
+}
+
+// upload takes a part of a file the app sends, for an agent to read.
+func (s *server) upload(req map[string]json.RawMessage) (any, error) {
+	if s.cfg.Uploads == nil {
+		return nil, errors.New("this connector does not take files")
+	}
+	var id, name string
+	var data *string
+	var last bool
+	if v, ok := req["upload"]; ok && json.Unmarshal(v, &id) != nil {
+		return nil, errors.New("upload is what the answer to the first part said")
+	}
+	fail := func(msg string) (any, error) {
+		// A part that cannot be had leaves its file of no use.
+		if id != "" {
+			s.cfg.Uploads.Drop(id)
+		}
+		return nil, errors.New(msg)
+	}
+	if v, ok := req["name"]; ok && json.Unmarshal(v, &name) != nil {
+		return fail("name is the file's name")
+	}
+	if v, ok := req["last"]; ok && json.Unmarshal(v, &last) != nil {
+		return fail("last is true or false")
+	}
+	if json.Unmarshal(req["data"], &data) != nil || data == nil {
+		return fail("data is the part in base64, \"\" for none")
+	}
+	b, err := base64.StdEncoding.DecodeString(*data)
+	if err != nil {
+		return fail("data is the part in base64")
+	}
+	id, path, err := s.cfg.Uploads.Part(id, name, b, last)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return map[string]string{"upload": id}, nil
+	}
+	return map[string]string{"upload": id, "path": path}, nil
 }
 
 // push answers the requests about the devices that are notified.

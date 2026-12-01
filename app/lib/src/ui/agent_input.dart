@@ -19,6 +19,8 @@ class AgentInput extends StatefulWidget {
     required this.onSpoken,
     required this.onSend,
     required this.onType,
+    this.onAttach,
+    this.attaching,
   });
 
   final TextEditingController controller;
@@ -33,6 +35,14 @@ class AgentInput extends StatefulWidget {
   /// Given what was heard, once it is in the field and not empty.
   final Future<void> Function(String text) onSpoken;
   final VoidCallback onSend, onType;
+
+  /// Picks files to send to the machine, images only with image; null
+  /// when files cannot be sent there.
+  final void Function({required bool image})? onAttach;
+
+  /// How much of the files being sent is sent, from 0 to 1; null when
+  /// none are.
+  final double? attaching;
 
   @override
   State<AgentInput> createState() => _AgentInputState();
@@ -122,6 +132,13 @@ class _AgentInputState extends State<AgentInput> {
                     maxLines: 5,
                     textInputAction: TextInputAction.newline,
                     decoration: InputDecoration(
+                      prefixIcon: widget.onAttach == null
+                          ? null
+                          : _AttachButton(
+                              progress: widget.attaching,
+                              enabled: !busy && !widget.sending,
+                              onAttach: widget.onAttach!,
+                            ),
                       hintText: voice.state == VoiceState.listening
                           ? 'Listening…'
                           : widget.canSend && !widget.blocked
@@ -132,7 +149,9 @@ class _AgentInputState extends State<AgentInput> {
                     ),
                   ),
                 ),
-                if (widget.speech)
+                // What is heard would take the place of the paths the
+                // files being sent put in the field.
+                if (widget.speech && widget.attaching == null)
                   _MicButton(voice: voice, onListen: _listen, onHeard: _heard),
                 IconButton(
                   icon: const Icon(Icons.keyboard_return),
@@ -150,6 +169,59 @@ class _AgentInputState extends State<AgentInput> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Sends an image or another file to the machine, for the agent to
+/// read: what it is kept as there goes in the field.
+class _AttachButton extends StatelessWidget {
+  const _AttachButton({
+    required this.progress,
+    required this.enabled,
+    required this.onAttach,
+  });
+
+  final double? progress;
+  final bool enabled;
+  final void Function({required bool image}) onAttach;
+
+  @override
+  Widget build(BuildContext context) {
+    if (progress case final p?) {
+      return Padding(
+        padding: const EdgeInsets.all(12),
+        child: SizedBox.square(
+          dimension: 20,
+          child: CircularProgressIndicator(
+            value: p > 0 ? p : null,
+            strokeWidth: 2.5,
+            semanticsLabel: 'Sending the file',
+          ),
+        ),
+      );
+    }
+    return PopupMenuButton<bool>(
+      icon: const Icon(Icons.attach_file),
+      tooltip: 'Attach an image or a file',
+      enabled: enabled,
+      onSelected: (image) => onAttach(image: image),
+      itemBuilder: (_) => const [
+        PopupMenuItem(
+          value: true,
+          child: ListTile(
+            leading: Icon(Icons.image_outlined),
+            title: Text('Image'),
+          ),
+        ),
+        PopupMenuItem(
+          value: false,
+          child: ListTile(
+            leading: Icon(Icons.insert_drive_file_outlined),
+            title: Text('File'),
+          ),
+        ),
+      ],
     );
   }
 }

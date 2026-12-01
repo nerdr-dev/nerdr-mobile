@@ -39,6 +39,7 @@ import (
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/serve"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/starter"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/upload"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/watch"
 )
 
@@ -115,8 +116,10 @@ func main() {
 	switch {
 	case err != nil:
 	case os.Args[1] == "serve":
+		// Without a cache folder, files are not taken.
+		uploads, _ := upload.Default()
 		err = serve.Run(ctx, serve.Config{Version: version, Config: cfg, Push: &devices,
-			Starter: starter.Nerdr{Program: program}, Repos: newrepo.Maker{}, Salt: salt}, os.Stdin, os.Stdout)
+			Starter: starter.Nerdr{Program: program}, Repos: newrepo.Maker{}, Uploads: uploads, Salt: salt}, os.Stdin, os.Stdout)
 	default:
 		// Without a relay to send them to phones, the messages are
 		// printed.

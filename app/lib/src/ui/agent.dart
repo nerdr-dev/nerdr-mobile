@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
+import '../protocol/client.dart';
 import '../protocol/models.dart';
 import '../hub.dart';
 import '../session.dart';
+import '../upload.dart';
 import '../voice/dictation.dart';
 import '../voice/voice_config.dart';
 import 'agent_input.dart';
@@ -79,6 +82,10 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
   String? error;
   var _reading = false;
   var _sending = false;
+
+  /// How much of the files being attached is sent; null when none are.
+  double? _attaching;
+  var _picking = false;
   var _follow = true;
   var _wrap = false;
   var _visible = true;
@@ -479,6 +486,68 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// Picks files, sends them to the machine and puts where they are
+  /// kept there in the field, for the agent to read.
+  Future<void> _attach({required bool image}) async {
+    // Taken from when the picker opens: a second tap meanwhile is not
+    // another.
+    if (_attaching != null || _picking) return;
+    _picking = true;
+    final List<PlatformFile> files;
+    try {
+      files = await FilePicker.pickFiles(
+        type: image ? FileType.image : FileType.any,
+      );
+    } catch (e) {
+      if (mounted) showError(context, 'The file could not be had: $e');
+      return;
+    } finally {
+      _picking = false;
+    }
+    if (files.isEmpty || !mounted) return;
+    setState(() => _attaching = 0);
+    final paths = <String>[];
+    try {
+      for (final (i, f) in files.indexed) {
+        if (!mounted) break;
+        // Told before it is read: a long video would not fit in memory.
+        final size = f.lengthSync() ?? await f.length();
+        if (size == null) {
+          throw RequestError('upload', 'The size of ${f.name} is not known.');
+        }
+        if (size > uploadMax) {
+          throw RequestError(
+            'upload',
+            '${f.name} is too big: a file may be ${uploadMax >> 20} MB at most.',
+          );
+        }
+        final bytes = await f.readAsBytes();
+        paths.add(
+          await uploadFile(
+            (op, params) => hub.request(widget.place, op, params),
+            f.name,
+            bytes,
+            progress: (p) {
+              if (mounted) setState(() => _attaching = (i + p) / files.length);
+            },
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+    if (!mounted) return;
+    setState(() => _attaching = null);
+    if (paths.isEmpty) return;
+    final t = input.text;
+    final sep = t.isEmpty || t.endsWith(' ') || t.endsWith('\n') ? '' : ' ';
+    final all = '$t$sep${paths.join(' ')} ';
+    input.value = TextEditingValue(
+      text: all,
+      selection: TextSelection.collapsed(offset: all.length),
+    );
+  }
+
   /// With Send at once, what was heard is sent as the buttons would: as a
   /// message, or typed in with enter when the agent asks something or it
   /// is a terminal.
@@ -586,7 +655,8 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
               ),
               AgentInput(
                 controller: input,
-                sending: _sending,
+                // What is typed waits for the files it names.
+                sending: _sending || _attaching != null,
                 canSend: widget.agentId != null,
                 blocked: blocked,
                 speech: speech,
@@ -594,6 +664,12 @@ class _AgentScreenState extends State<AgentScreen> with WidgetsBindingObserver {
                 onSpoken: _spoken,
                 onSend: () => _submit(now: false),
                 onType: () => _submit(now: true),
+                // Files go to the connector's own machine only.
+                onAttach: switch (hub.folders[widget.place]) {
+                  final f? when f.machine == null => _attach,
+                  _ => null,
+                },
+                attaching: _attaching,
               ),
             ],
           ),
