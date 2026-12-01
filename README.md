@@ -27,7 +27,8 @@ If you do not use nerdr yet, [start there](https://nerdr.app/start/install/).
   server at once.
 - **An agent's screen**, as text, with keys to answer with (1, 2, 3,
   enter, esc, arrows, y, n…), text typed in, or a message queued for the
-  agent. Terminals the same way. A swipe past the end scrolls a program
+  agent. Attach an image or another file: it is kept on the machine, and
+  its path put in what you write, for the agent to read. Terminals the same way. A swipe past the end scrolls a program
   that keeps its own screen, and a strip switches between a tab's agents
   and terminals, or to another worktree that needs you.
 - **Tabs**: their agents, branches, pull requests and CI. Start a new tab,

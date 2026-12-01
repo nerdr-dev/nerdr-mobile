@@ -17,6 +17,7 @@ import (
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/nerdrapi"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/push"
 	"github.com/nerdr-dev/nerdr-mobile/connector/internal/starter"
+	"github.com/nerdr-dev/nerdr-mobile/connector/internal/upload"
 )
 
 // TestMain runs the test binary as a stand-in for `nerdr api` when asked.
@@ -481,4 +482,47 @@ func TestStart(t *testing.T) {
 	next("the folder reached", func(m map[string]any) bool {
 		return m["event"] == "folder" && m["folder"] == "/work" && m["running"] == true
 	})
+}
+
+// TestUpload: a file sent in two parts is kept, and its path said; not
+// on another machine, and not by a connector that takes no files.
+func TestUpload(t *testing.T) {
+	s := &server{cfg: Config{Uploads: &upload.Store{Dir: t.TempDir()}}}
+	r := s.handle([]byte(`{"id":1,"op":"upload","name":"a.png","data":"aGVs"}`))
+	first, _ := r.Result.(map[string]string)
+	if r.Error != "" || first["upload"] == "" || first["path"] != "" {
+		t.Fatalf("first part: %+v", r)
+	}
+	r = s.handle([]byte(`{"id":2,"op":"upload","upload":"` + first["upload"] + `","data":"bG8=","last":true}`))
+	done, _ := r.Result.(map[string]string)
+	if b, err := os.ReadFile(done["path"]); err != nil || string(b) != "hello" {
+		t.Fatalf("kept %q, %v (%+v)", b, err, r)
+	}
+	if r := s.handle([]byte(`{"id":3,"op":"upload","machine":"gpu","data":""}`)); r.Error == "" {
+		t.Error("took a file for another machine")
+	}
+	if r := s.handle([]byte(`{"id":4,"op":"upload","data":"%%"}`)); r.Error == "" {
+		t.Error("took data not in base64")
+	}
+	for _, bad := range []string{
+		`{"id":6,"op":"upload","name":"a","last":true}`,
+		`{"id":7,"op":"upload","name":"a","data":null,"last":true}`,
+		`{"id":8,"op":"upload","name":"a","data":5,"last":true}`,
+		`{"id":9,"op":"upload","name":"a","data":"","last":"yes"}`,
+	} {
+		if r := s.handle([]byte(bad)); r.Error == "" {
+			t.Errorf("took %s", bad)
+		}
+	}
+	// A bad part ends the file it was of.
+	r = s.handle([]byte(`{"id":10,"op":"upload","name":"b","data":""}`))
+	id := r.Result.(map[string]string)["upload"]
+	s.handle([]byte(`{"id":11,"op":"upload","upload":"` + id + `","data":"%%"}`))
+	if r := s.handle([]byte(`{"id":12,"op":"upload","upload":"` + id + `","data":"","last":true}`)); r.Error == "" {
+		t.Error("a file was kept after a bad part")
+	}
+	s.cfg.Uploads = nil
+	if r := s.handle([]byte(`{"id":5,"op":"upload","data":""}`)); r.Error == "" {
+		t.Error("a connector with no store took a file")
+	}
 }
