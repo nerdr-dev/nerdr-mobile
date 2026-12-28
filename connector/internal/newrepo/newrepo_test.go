@@ -152,6 +152,9 @@ func TestAFailedCommitLeavesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "shop")); err == nil {
 		t.Error("the half-made repository was left behind")
 	}
+	if es, _ := os.ReadDir(root); len(es) != 0 {
+		t.Errorf("left behind: %v", es)
+	}
 }
 
 func TestGitHub(t *testing.T) {
@@ -646,6 +649,19 @@ git config commit.gpgSign true
 			t.Errorf("GitHub's main is by %q", got)
 		}
 	})
+	t.Run("origin changed", func(t *testing.T) {
+		m, remote, pushes := setup(t, noreply)
+		root := t.TempDir()
+		t.Setenv("FAKE_GH_MEANWHILE", fmt.Sprintf("git -C '%s' remote set-url origin https://github.com/you/public.git", filepath.Join(root, "shop")))
+		made, err := m.Make(context.Background(), Request{Folder: root, Name: "shop", GitHub: "private"})
+		if err != nil || !strings.Contains(made.GitHubError, "you/public") || made.GitHubErrorCode != "" ||
+			made.URL != "https://github.com/you/shop" || made.Email != noreply {
+			t.Errorf("made = %+v, %v", made, err)
+		}
+		if n := count(pushes); n != 1 || gitOut(t, remote, "branch", "--list") != "" {
+			t.Errorf("%d pushes, and GitHub has %q", n, gitOut(t, remote, "branch", "--list"))
+		}
+	})
 	t.Run("main moved on", func(t *testing.T) {
 		m, remote, pushes := setup(t, noreply)
 		root := t.TempDir()
@@ -723,22 +739,72 @@ func TestFirstCommitIsOurs(t *testing.T) {
 			t.Errorf("main is %q", got)
 		}
 	})
-	t.Run("before main is made", func(t *testing.T) {
+	t.Run("at its place before it is there", func(t *testing.T) {
 		isolated(t)
 		args, _ := fakeGH(t)
 		root := t.TempDir()
-		_, err := Maker{Git: meanwhileGit(t, "commit-tree", mine), GH: os.Args[0]}.Make(context.Background(),
+		path := filepath.Join(root, "shop")
+		_, err := Maker{Git: meanwhileGit(t, "commit-tree", fmt.Sprintf("mkdir '%[1]s' && echo mine > '%[1]s/mine.txt'", path)), GH: os.Args[0]}.Make(context.Background(),
 			Request{Folder: root, Name: "shop", GitHub: "private"})
-		if !errors.Is(err, errMainTaken) {
-			t.Fatalf("err = %v", err)
+		if err == nil {
+			t.Fatal("made over another's folder")
 		}
-		if got := gitOut(t, filepath.Join(root, "shop"), "log", "--format=%s", "main"); got != "Mine" {
-			t.Errorf("main is %q", got)
+		if got, _ := os.ReadFile(filepath.Join(path, "mine.txt")); string(got) != "mine\n" {
+			t.Errorf("mine.txt is %q", got)
+		}
+		if es, _ := os.ReadDir(root); len(es) != 1 {
+			t.Errorf("left behind: %v", es)
 		}
 		if _, err := os.Stat(args); err == nil {
 			t.Error("gh was run")
 		}
 	})
+	t.Run("an origin added", func(t *testing.T) {
+		isolated(t)
+		args, remote := fakeGH(t)
+		made, err := Maker{Git: meanwhileGit(t, "update-ref", "git remote add origin https://github.com/you/public.git"), GH: os.Args[0], testRemote: remote}.Make(context.Background(),
+			Request{Folder: t.TempDir(), Name: "shop", GitHub: "private"})
+		if err != nil || !strings.Contains(made.GitHubError, "you/public") || made.URL != "" {
+			t.Errorf("made = %+v, %v", made, err)
+		}
+		if got := gitOut(t, remote, "branch", "--list"); got != "" {
+			t.Errorf("pushed %q", got)
+		}
+		if _, err := os.Stat(args); err == nil {
+			t.Error("gh was run")
+		}
+	})
+}
+
+// TestFirstCommitRunsNoHook, nor a filter: not even those of the user's
+// own config.
+func TestFirstCommitRunsNoHook(t *testing.T) {
+	isolated(t)
+	dir := t.TempDir()
+	ran, hooks := filepath.Join(dir, "ran"), filepath.Join(dir, "hooks")
+	if err := os.Mkdir(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"post-index-change", "pre-commit", "post-commit", "reference-transaction"} {
+		if err := os.WriteFile(filepath.Join(hooks, h), []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	global := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(global, []byte("[core]\n\thooksPath = "+hooks+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	made, err := Maker{}.Make(context.Background(), Request{Folder: t.TempDir(), Name: "shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("a hook ran")
+	}
+	if a, b := gitOut(t, made.Path, "rev-parse", ":README.md"), gitOut(t, made.Path, "rev-parse", "HEAD:README.md"); a != b {
+		t.Errorf("staged %s, committed %s", a, b)
+	}
 }
 
 // TestPushOnlyTheCommit: the push of one commit is of that one, though

@@ -86,19 +86,8 @@ func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
 	if _, err := os.Lstat(path); err == nil {
 		return Made{}, fmt.Errorf("%s is there already", path)
 	}
-	git := m.Git
-	if git == "" {
-		git = find("git")
-	}
-	if err := os.Mkdir(path, 0o755); err != nil {
-		return Made{}, err
-	}
-	c, err := m.first(ctx, git, path, r)
+	c, err := m.build(ctx, path, r)
 	if err != nil {
-		// Only what was just made here is taken away, not another's work.
-		if !errors.Is(err, errMainTaken) {
-			_ = os.RemoveAll(path)
-		}
 		return Made{}, err
 	}
 	made := Made{Name: r.Name, Path: path}
@@ -110,16 +99,37 @@ func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
 
 const firstMessage = "First commit"
 
-// errMainTaken is a main another made in the folder before Make did.
-var errMainTaken = errors.New("another made main in it first")
+// build makes the repository in a folder of its own beside path, and
+// moves it to path once it is whole. Nobody else knows of it until then: a
+// failure takes away only what was made here, and what another has put at
+// path by then is left alone. It is the repository's first commit.
+func (m Maker) build(ctx context.Context, path string, r Request) (firstCommit, error) {
+	// Hidden, and with no .git right in it: nerdr does not list it.
+	tmp, err := os.MkdirTemp(r.Folder, ".nerdr-mobile-new-")
+	if err != nil {
+		return firstCommit{}, err
+	}
+	defer os.RemoveAll(tmp)
+	repo := filepath.Join(tmp, r.Name)
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		return firstCommit{}, err
+	}
+	c, err := m.first(ctx, repo, r)
+	if err != nil {
+		return firstCommit{}, err
+	}
+	// Refused when there is a folder or a file by now.
+	if err := os.Rename(repo, path); err != nil {
+		return firstCommit{}, fmt.Errorf("putting the repository in place: %w", err)
+	}
+	return c, nil
+}
 
 // first makes path a repository on main, with a README as its first
-// commit: a tab's branch is made from a commit. It is that commit.
-//
-// Others can find the folder as soon as it is there, so the commit is made
-// from the README's own text, and main only if there is none: neither the
-// index, HEAD nor a hook has a say in what is later pushed.
-func (m Maker) first(ctx context.Context, git, path string, r Request) (firstCommit, error) {
+// commit: a tab's branch is made from a commit. It is that commit. The
+// index has the very README committed, no filter having changed it, and no
+// hook runs.
+func (m Maker) first(ctx context.Context, path string, r Request) (firstCommit, error) {
 	var c firstCommit
 	readme := "# " + r.Name + "\n"
 	if d := strings.TrimSpace(r.Description); d != "" {
@@ -128,45 +138,44 @@ func (m Maker) first(ctx context.Context, git, path string, r Request) (firstCom
 	if err := os.WriteFile(filepath.Join(path, "README.md"), []byte(readme), 0o644); err != nil {
 		return c, err
 	}
-	for _, args := range [][]string{
-		{"init", "--quiet"},
-		// As init -b main, which git before 2.28 does not know.
-		{"symbolic-ref", "HEAD", "refs/heads/main"},
-		{"add", "README.md"},
-	} {
-		if _, err := run(ctx, path, git, args...); err != nil {
-			return c, fmt.Errorf("git %s: %w", args[0], err)
-		}
-	}
 	g := m.safeGit(path)
-	id := func(stdin string, args ...string) (string, error) {
+	if _, err := g.runEnv(ctx, nil, path, "init", "--quiet"); err != nil {
+		return c, fmt.Errorf("git init: %w", err)
+	}
+	git := func(stdin string, args ...string) (string, error) {
 		out, err := g.runIn(ctx, stdin, g.env(), path, args...)
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], err)
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
-	blob, err := id(readme, "hash-object", "-w", "--stdin")
+	// As init -b main, which git before 2.28 does not know.
+	if _, err := git("", "symbolic-ref", "HEAD", "refs/heads/main"); err != nil {
+		return c, err
+	}
+	blob, err := git(readme, "hash-object", "-w", "--stdin")
 	if err != nil {
 		return c, err
 	}
-	if c.tree, err = id("100644 blob "+blob+"\tREADME.md\n", "mktree"); err != nil {
+	if _, err = git("", "update-index", "--add", "--cacheinfo", "100644,"+blob+",README.md"); err != nil {
 		return c, err
 	}
-	if c.sha, err = id("", "commit-tree", "-m", firstMessage, c.tree); err != nil {
+	// The file's size and times too, or it counts as changed until git
+	// status is run. It fails when a filter of the user's would have
+	// changed the file, which then is changed.
+	_, _ = git("", "update-index", "-q", "--refresh")
+	if c.tree, err = git("100644 blob "+blob+"\tREADME.md\n", "mktree"); err != nil {
 		return c, err
 	}
-	if c.name, err = id("", "log", "-1", "--no-show-signature", "--format=%an", c.sha); err != nil {
+	if c.sha, err = git("", "commit-tree", "-m", firstMessage, c.tree); err != nil {
+		return c, err
+	}
+	if c.name, err = git("", "log", "-1", "--no-show-signature", "--format=%an", c.sha); err != nil {
 		return c, err
 	}
 	// The old value "" is for a ref that is not there.
-	if _, err = id("", "update-ref", "--no-deref", "-m", "commit (initial): "+firstMessage, "refs/heads/main", c.sha, ""); err != nil {
-		if g.branch(ctx, "main") {
-			return c, fmt.Errorf("%s: %w", path, errMainTaken)
-		}
-		return c, err
-	}
-	return c, nil
+	_, err = git("", "update-ref", "--no-deref", "-m", "commit (initial): "+firstMessage, "refs/heads/main", c.sha, "")
+	return c, err
 }
 
 // github makes the repository on GitHub with gh, as origin, and pushes
@@ -174,8 +183,12 @@ func (m Maker) first(ctx context.Context, git, path string, r Request) (firstCom
 // the repository's URL, or why it is not there. Refused for the user's
 // private email address, c is made again with their noreply one.
 func (m Maker) github(ctx context.Context, made *Made, r Request, c firstCommit) {
-	pub := Publish{Path: made.Path, Name: r.Name, GitHub: r.GitHub, Description: r.Description, only: pushed{"main", c.sha}}
+	// CheckTo with no To: to a repository made now, and none an origin
+	// another added names.
+	pub := Publish{Path: made.Path, Name: r.Name, GitHub: r.GitHub, Description: r.Description,
+		CheckTo: true, only: pushed{"main", c.sha}}
 	p, err := m.Publish(ctx, pub)
+	made.URL = p.URL
 	if errors.Is(err, errPrivateEmail) {
 		if again, nerr := m.noreply(ctx, made.Path, c); nerr != nil {
 			err = fmt.Errorf("%w; it could not be done here: %w", err, nerr)
@@ -188,11 +201,10 @@ func (m Maker) github(ctx context.Context, made *Made, r Request, c firstCommit)
 			}
 			// That commit, to the repository just made, and no other.
 			pub.only.sha = again.sha
-			pub.CheckTo, pub.To = true, strings.TrimPrefix(p.URL, "https://github.com/")
-			p, err = m.Publish(ctx, pub)
+			pub.To = strings.TrimPrefix(p.URL, "https://github.com/")
+			_, err = m.Publish(ctx, pub)
 		}
 	}
-	made.URL = p.URL
 	if err != nil {
 		made.GitHubError = err.Error()
 		if errors.Is(err, errPrivateEmail) {

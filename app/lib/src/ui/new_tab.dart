@@ -124,7 +124,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
       showError(
         context,
         ghError != null && ghError.isNotEmpty
-            ? 'Made $name on the machine, but not on GitHub: $ghError'
+            ? 'Made $name on the machine, but not on GitHub: $ghError$email'
             : made['url'] is String
             ? 'Made $name, and ${made['url']}.$email'
             : 'Made $name.',

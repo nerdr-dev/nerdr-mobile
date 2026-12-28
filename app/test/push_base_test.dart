@@ -203,10 +203,16 @@ void main() {
   });
 
   testWidgets('not made on GitHub: only said', (tester) async {
-    made = {'name': 'shop', 'path': '/w/shop', 'github_error': 'gh auth login'};
+    made = {
+      'name': 'shop',
+      'path': '/w/shop',
+      'github_error': 'gh auth login',
+      'email': '12+you@users.noreply.github.com',
+    };
     await makeRepo(tester);
     expect(find.text('Push to GitHub'), findsNothing);
     expect(find.textContaining('but not on GitHub'), findsOneWidget);
+    expect(find.textContaining('commits as 12+you@'), findsOneWidget);
     await close(tester);
   });
 }

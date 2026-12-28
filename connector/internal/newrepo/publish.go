@@ -189,7 +189,7 @@ func (m Maker) Publish(ctx context.Context, p Publish) (Published, error) {
 		if repo, err = m.create(ctx, gh, p); err != nil {
 			return out, err
 		}
-		out.Made = true
+		out.Made, out.URL = true, "https://github.com/"+repo
 		proto, _ := ghRun(ctx, gh, "config", "get", "git_protocol", "-h", "github.com")
 		ssh = strings.TrimSpace(string(proto)) == "ssh"
 		if _, err := g.run(ctx, "remote", "add", "origin", githubURL(repo, ssh)); err != nil {
