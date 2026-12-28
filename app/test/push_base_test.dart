@@ -114,7 +114,8 @@ void main() {
       'name': 'shop',
       'path': '/w/shop',
       'url': 'https://github.com/you/shop',
-      'github_error': 'git push: remote: Repository not found.',
+      // The words in a repository's name are not that refusal.
+      'github_error': 'git push: GH007-demo: Repository not found.',
     };
     await makeRepo(tester);
     expect(find.textContaining('Repository not found'), findsOneWidget);
@@ -140,6 +141,7 @@ void main() {
       'path': '/w/shop',
       'url': 'https://github.com/you/shop',
       'github_error': 'git push: GitHub refused the commits (GH007).',
+      'github_error_code': 'private_email',
     };
     await makeRepo(tester);
     expect(find.text('Not pushed to GitHub'), findsOneWidget);

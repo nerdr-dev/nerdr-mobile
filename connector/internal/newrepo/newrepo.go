@@ -41,6 +41,9 @@ type Made struct {
 	// not pushed to, when one was asked for. The repository on the
 	// machine is made all the same.
 	GitHubError string `json:"github_error,omitempty"`
+	// GitHubErrorCode is "private_email" when GitHub refused the commit
+	// for an address the user keeps private, as it will again; else "".
+	GitHubErrorCode string `json:"github_error_code,omitempty"`
 	// Email is the noreply address the repository was set to commit with,
 	// as GitHub refused the user's own; "" when it did not.
 	Email string `json:"email,omitempty"`
@@ -92,12 +95,21 @@ func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
 		_ = os.RemoveAll(path)
 		return Made{}, err
 	}
+	// Read before the network is waited for, when others can find the
+	// repository and work in it.
+	c, err := m.safeGit(path).firstCommit(ctx)
+	if err != nil {
+		_ = os.RemoveAll(path)
+		return Made{}, err
+	}
 	made := Made{Name: r.Name, Path: path}
 	if r.GitHub != "" {
-		m.github(ctx, &made, r)
+		m.github(ctx, &made, r, c)
 	}
 	return made, nil
 }
+
+const firstMessage = "First commit"
 
 // first makes path a repository on main, with a README as its first
 // commit: a tab's branch is made from a commit.
@@ -114,7 +126,7 @@ func (m Maker) first(ctx context.Context, git, path string, r Request) error {
 		// As init -b main, which git before 2.28 does not know.
 		{"symbolic-ref", "HEAD", "refs/heads/main"},
 		{"add", "README.md"},
-		{"commit", "--quiet", "-m", "First commit"},
+		{"commit", "--quiet", "-m", firstMessage},
 	} {
 		if _, err := run(ctx, path, git, args...); err != nil {
 			return fmt.Errorf("git %s: %w", args[0], err)
@@ -124,18 +136,19 @@ func (m Maker) first(ctx context.Context, git, path string, r Request) error {
 }
 
 // github makes the repository on GitHub with gh, as origin, and pushes
-// main to it. It notes in made the repository's URL, or why it is not
-// there. Refused for the user's private email address, the first commit,
-// made here a moment ago, is made again with their noreply one.
-func (m Maker) github(ctx context.Context, made *Made, r Request) {
-	pub := Publish{Path: made.Path, Name: r.Name, GitHub: r.GitHub, Description: r.Description}
+// c, its first commit and nothing else, to main there. It notes in made
+// the repository's URL, or why it is not there. Refused for the user's
+// private email address, c is made again with their noreply one.
+func (m Maker) github(ctx context.Context, made *Made, r Request, c firstCommit) {
+	pub := Publish{Path: made.Path, Name: r.Name, GitHub: r.GitHub, Description: r.Description, only: pushed{"main", c.sha}}
 	p, err := m.Publish(ctx, pub)
 	if errors.Is(err, errPrivateEmail) {
-		if email, nerr := m.noreply(ctx, made.Path); nerr != nil {
+		if email, sha, nerr := m.noreply(ctx, made.Path, c); nerr != nil {
 			err = fmt.Errorf("%w; it could not be done here: %w", err, nerr)
 		} else {
 			made.Email = email
-			// To the repository just made, and no other.
+			// That commit, to the repository just made, and no other.
+			pub.only.sha = sha
 			pub.CheckTo, pub.To = true, strings.TrimPrefix(p.URL, "https://github.com/")
 			p, err = m.Publish(ctx, pub)
 		}
@@ -143,6 +156,9 @@ func (m Maker) github(ctx context.Context, made *Made, r Request) {
 	made.URL = p.URL
 	if err != nil {
 		made.GitHubError = err.Error()
+		if errors.Is(err, errPrivateEmail) {
+			made.GitHubErrorCode = "private_email"
+		}
 	}
 }
 

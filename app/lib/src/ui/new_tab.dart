@@ -87,7 +87,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
       if (!mounted) return;
       if (branch.text.trim().isEmpty) branch.text = 'start';
       final ghError = made['github_error'] as String?;
-      if (ghError != null && ghError.contains('GH007')) {
+      if (ghError != null && made['github_error_code'] == 'private_email') {
         // The user's private email address: refused as often as pushed.
         await showDialog<void>(
           context: context,

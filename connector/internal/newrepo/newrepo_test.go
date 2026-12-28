@@ -25,6 +25,13 @@ func TestMain(m *testing.M) {
 		case "config get":
 			os.Stdout.WriteString("https\n")
 		case "api user":
+			// What another does in the repository meanwhile.
+			if sh := os.Getenv("FAKE_GH_MEANWHILE"); sh != "" {
+				if out, err := exec.Command("sh", "-ec", sh).CombinedOutput(); err != nil {
+					os.Stderr.WriteString("meanwhile: " + string(out))
+					os.Exit(1)
+				}
+			}
 			os.Stdout.WriteString(os.Getenv("FAKE_GH_NOREPLY") + "\n")
 		case "pr list":
 			os.Stdout.WriteString(os.Getenv("FAKE_GH_OPEN_PR"))
@@ -454,7 +461,7 @@ for a in "$@"; do
 	if [ "$a" = push ]; then
 		echo push >> '%[1]s'
 		if [ "$(wc -l < '%[1]s')" -le %[2]d ]; then
-			echo 'remote: Repository not found.' >&2
+			echo "${FLAKY_SAYS:-remote: Repository not found.}" >&2
 			exit 128
 		fi
 	fi
@@ -578,11 +585,66 @@ done
 	t.Run("gh does not say who", func(t *testing.T) {
 		m, _, pushes := setup(t, "null+null")
 		made, err := m.Make(context.Background(), Request{Folder: t.TempDir(), Name: "shop", GitHub: "private"})
-		if err != nil || !strings.Contains(made.GitHubError, "GH007") || made.Email != "" || made.URL == "" {
+		if err != nil || !strings.Contains(made.GitHubError, "GH007") || made.GitHubErrorCode != "private_email" || made.Email != "" || made.URL == "" {
 			t.Errorf("made = %+v, %v", made, err)
 		}
 		if n := count(pushes); n != 1 {
 			t.Errorf("%d pushes, want 1", n)
+		}
+	})
+	// Another works in the repository while gh is waited for.
+	t.Run("the index, HEAD and hooks are not used", func(t *testing.T) {
+		m, remote, _ := setup(t, noreply)
+		root := t.TempDir()
+		path, ran := filepath.Join(root, "shop"), filepath.Join(root, "ran")
+		t.Setenv("FAKE_GH_MEANWHILE", fmt.Sprintf(`cd '%s'
+git switch -q -c mine
+git commit -q --allow-empty -m Mine
+echo secret > secret.txt
+git add secret.txt
+mkdir hooks
+for h in pre-commit commit-msg post-commit post-rewrite reference-transaction; do
+	printf '#!/bin/sh\ntouch "%s"\n' > hooks/$h
+	chmod +x hooks/$h
+done
+cp hooks/* .git/hooks/
+git config core.hooksPath "$PWD/hooks"
+git config commit.gpgSign true
+`, path, ran))
+		made, err := m.Make(context.Background(), Request{Folder: root, Name: "shop", GitHub: "private"})
+		if err != nil || made.GitHubError != "" || made.Email != noreply {
+			t.Fatalf("made = %+v, %v", made, err)
+		}
+		if got := gitOut(t, remote, "ls-tree", "-r", "--name-only", "main"); got != "README.md" {
+			t.Errorf("GitHub has %q", got)
+		}
+		if got := gitOut(t, remote, "rev-list", "--count", "--all"); got != "1" {
+			t.Errorf("GitHub has %s commits", got)
+		}
+		if got := gitOut(t, path, "log", "-1", "--format=%s %ae", "mine"); got != "Mine me@example.com" {
+			t.Errorf("mine is at %q", got)
+		}
+		if got := gitOut(t, path, "diff", "--cached", "--name-only"); got != "secret.txt" {
+			t.Errorf("staged: %q", got)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Error("a hook of the repository ran")
+		}
+	})
+	t.Run("main moved on", func(t *testing.T) {
+		m, remote, pushes := setup(t, noreply)
+		root := t.TempDir()
+		path := filepath.Join(root, "shop")
+		t.Setenv("FAKE_GH_MEANWHILE", fmt.Sprintf("git -C '%s' commit -q --allow-empty -m Mine", path))
+		made, err := m.Make(context.Background(), Request{Folder: root, Name: "shop", GitHub: "private"})
+		if err != nil || made.GitHubErrorCode != "private_email" || made.Email != "" {
+			t.Errorf("made = %+v, %v", made, err)
+		}
+		if got := gitOut(t, path, "log", "--format=%s %ae", "main"); got != "Mine me@example.com\nFirst commit me@example.com" {
+			t.Errorf("main is %q", got)
+		}
+		if n := count(pushes); n != 1 || gitOut(t, remote, "branch", "--list") != "" {
+			t.Errorf("%d pushes, and GitHub has %q", n, gitOut(t, remote, "branch", "--list"))
 		}
 	})
 	t.Run("a tab's commits are left", func(t *testing.T) {
@@ -597,6 +659,55 @@ done
 			t.Error("the commits were made again")
 		}
 	})
+}
+
+// TestPushOnlyTheCommit: the push of one commit is of that one, though
+// main has gone on, and origin's default is another branch, by then.
+func TestPushOnlyTheCommit(t *testing.T) {
+	isolated(t)
+	path, _ := work(t)
+	_, remote := fakeGH(t)
+	first := gitOut(t, path, "rev-parse", "main")
+	gitOut(t, path, "switch", "--quiet", "main")
+	gitOut(t, path, "commit", "--quiet", "--allow-empty", "-m", "Mine")
+	gitOut(t, path, "update-ref", "refs/remotes/origin/start", "start")
+	gitOut(t, path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/start")
+	p, err := Maker{GH: os.Args[0], testRemote: remote}.Publish(context.Background(),
+		Publish{Path: path, GitHub: "private", only: pushed{"main", first}})
+	if err != nil || strings.Join(p.Pushed, " ") != "main" {
+		t.Fatalf("published = %+v, %v", p, err)
+	}
+	if got := gitOut(t, remote, "for-each-ref", "--format=%(refname) %(objectname)"); got != "refs/heads/main "+first {
+		t.Errorf("GitHub has %q, want main at %s", got, first)
+	}
+}
+
+// TestPrivateEmailIsTheRefusal: only GitHub's refusal is taken for one,
+// not a failure that names a repository with the words in it.
+func TestPrivateEmailIsTheRefusal(t *testing.T) {
+	for said, want := range map[string]bool{
+		"remote: error: GH007: Your push would publish a private email address.        \nremote: more":                                          true,
+		"To https://github.com/you/shop.git\n ! [remote rejected] abc -> main (push declined due to email privacy restrictions)\nerror: failed": true,
+		"fatal: unable to access 'https://github.com/you/GH007-demo.git/': Could not resolve host: github.com":                                  false,
+		"remote: Repository not found.\nfatal: repository 'https://github.com/you/GH007.git/' not found":                                        false,
+	} {
+		if got := privateEmail(said); got != want {
+			t.Errorf("privateEmail(%q) = %v", said, got)
+		}
+	}
+	isolated(t)
+	_, remote := fakeGH(t)
+	t.Setenv("FAKE_GH_NOREPLY", "12+you@users.noreply.github.com")
+	t.Setenv("FLAKY_SAYS", "fatal: unable to access 'https://github.com/you/GH007-demo.git/': Could not resolve host: github.com")
+	git, _ := flakyGit(t, 99)
+	made, err := Maker{Git: git, GH: os.Args[0], testRemote: remote, testWaits: []time.Duration{0}}.Make(context.Background(),
+		Request{Folder: t.TempDir(), Name: "GH007-demo", GitHub: "private"})
+	if err != nil || made.GitHubError == "" || made.GitHubErrorCode != "" || made.Email != "" {
+		t.Errorf("made = %+v, %v", made, err)
+	}
+	if out, err := exec.Command("git", "-C", made.Path, "config", "--local", "user.email").Output(); err == nil {
+		t.Errorf("the address was set to %s", out)
+	}
 }
 
 // TestPushWaitEnds: the wait for another try ends with the request.
