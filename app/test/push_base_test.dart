@@ -169,6 +169,39 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('the address set is said when the push failed too', (
+    tester,
+  ) async {
+    for (final (extra, said) in [
+      ({'email': '12+you@users.noreply.github.com'}, 'commits as 12+you@'),
+      ({'email_error': 'It could not be set.'}, 'It could not be set.'),
+      (
+        {
+          'email': '12+you@users.noreply.github.com',
+          'github_error_code': 'private_email',
+        },
+        'commits as 12+you@',
+      ),
+    ]) {
+      made = {
+        'name': 'shop',
+        'path': '/w/shop',
+        'url': 'https://github.com/you/shop',
+        'github_error': 'git push: Could not resolve host: github.com',
+        ...extra,
+      };
+      await makeRepo(tester);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining(said),
+        ),
+        findsOneWidget,
+      );
+      await close(tester);
+    }
+  });
+
   testWidgets('not made on GitHub: only said', (tester) async {
     made = {'name': 'shop', 'path': '/w/shop', 'github_error': 'gh auth login'};
     await makeRepo(tester);

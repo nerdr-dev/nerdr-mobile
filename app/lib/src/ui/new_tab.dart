@@ -87,6 +87,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
       if (!mounted) return;
       if (branch.text.trim().isEmpty) branch.text = 'start';
       final ghError = made['github_error'] as String?;
+      final email = _emailNote(made);
       if (ghError != null && made['github_error_code'] == 'private_email') {
         // The user's private email address: refused as often as pushed.
         await showDialog<void>(
@@ -94,7 +95,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
           builder: (context) => AlertDialog(
             title: const Text('Not pushed to GitHub'),
             content: SingleChildScrollView(
-              child: Text('Made $name on the machine. $ghError'),
+              child: Text('Made $name on the machine. $ghError$email'),
             ),
             actions: [
               TextButton(
@@ -116,7 +117,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
           'main', // as new_repo makes it
           why:
               'Made $name on the machine and on GitHub, but it was not '
-              'pushed: $ghError',
+              'pushed: $ghError$email',
         );
         return;
       }
@@ -125,11 +126,7 @@ class _NewTabScreenState extends State<NewTabScreen> {
         ghError != null && ghError.isNotEmpty
             ? 'Made $name on the machine, but not on GitHub: $ghError'
             : made['url'] is String
-            ? 'Made $name, and ${made['url']}.'
-                  '${switch (made['email']) {
-                    final String e => ' It commits as $e, as GitHub refused your own address, which is private there.',
-                    _ => '',
-                  }}'
+            ? 'Made $name, and ${made['url']}.$email'
             : 'Made $name.',
       );
     } catch (e) {
@@ -286,6 +283,16 @@ class _NewTabScreenState extends State<NewTabScreen> {
     );
   }
 }
+
+/// What new_repo did with the address the repository commits with, said
+/// whether or not it was pushed: it stays so.
+String _emailNote(Map<dynamic, dynamic> made) => switch (made) {
+  {'email': final String e} =>
+    '\n\nThe repository commits as $e, as GitHub refused your own address, '
+        'which is private there.',
+  {'email_error': final String e} => '\n\n$e',
+  _ => '',
+};
 
 /// A repository to make, as the dialog asks for it.
 class NewRepo {

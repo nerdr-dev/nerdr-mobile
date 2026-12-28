@@ -103,6 +103,9 @@ func TestMakesARepositoryWithAFirstCommit(t *testing.T) {
 	if n := gitOut(t, path, "rev-list", "--count", "HEAD"); n != "1" {
 		t.Errorf("%s commits, want 1", n)
 	}
+	if s := gitOut(t, path, "status", "--porcelain"); s != "" {
+		t.Errorf("status: %s", s)
+	}
 	readme, _ := os.ReadFile(filepath.Join(path, "README.md"))
 	if string(readme) != "# shop\n\nA shop.\nMore.\n" {
 		t.Errorf("README = %q", readme)
@@ -631,6 +634,18 @@ git config commit.gpgSign true
 			t.Error("a hook of the repository ran")
 		}
 	})
+	t.Run("the address cannot be set", func(t *testing.T) {
+		m, remote, _ := setup(t, noreply)
+		root := t.TempDir()
+		t.Setenv("FAKE_GH_MEANWHILE", fmt.Sprintf("touch '%s'", filepath.Join(root, "shop", ".git", "config.lock")))
+		made, err := m.Make(context.Background(), Request{Folder: root, Name: "shop", GitHub: "private"})
+		if err != nil || made.GitHubError != "" || made.GitHubErrorCode != "" || made.Email != "" || !strings.Contains(made.EmailError, noreply) {
+			t.Errorf("made = %+v, %v", made, err)
+		}
+		if got := gitOut(t, remote, "log", "--format=%ae", "main"); got != noreply {
+			t.Errorf("GitHub's main is by %q", got)
+		}
+	})
 	t.Run("main moved on", func(t *testing.T) {
 		m, remote, pushes := setup(t, noreply)
 		root := t.TempDir()
@@ -657,6 +672,71 @@ git config commit.gpgSign true
 		}
 		if now := gitOut(t, path, "rev-parse", "main", "start"); now != was {
 			t.Error("the commits were made again")
+		}
+	})
+}
+
+// meanwhileGit is a git that runs sh in the repository, once, as soon as
+// its command has been run there, before it returns.
+func meanwhileGit(t *testing.T, command, sh string) string {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	git := filepath.Join(dir, "git")
+	script := fmt.Sprintf(`#!/bin/sh
+'%[1]s' "$@" || exit
+for a in "$@"; do
+	if [ "$a" = '%[2]s' ] && mkdir '%[3]s/once' 2>/dev/null; then
+		(
+			unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
+			%[4]s
+		) >/dev/null 2>&1 || exit 1
+	fi
+done
+exit 0
+`, real, command, dir, sh)
+	if err := os.WriteFile(git, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return git
+}
+
+// TestFirstCommitIsOurs: another who commits in the folder as it is made
+// has none of it pushed, and none of it lost.
+func TestFirstCommitIsOurs(t *testing.T) {
+	const mine = `echo secret > secret.txt && git add secret.txt && git commit -q -m Mine`
+	t.Run("after main is made", func(t *testing.T) {
+		isolated(t)
+		_, remote := fakeGH(t)
+		made, err := Maker{Git: meanwhileGit(t, "update-ref", mine), GH: os.Args[0], testRemote: remote}.Make(context.Background(),
+			Request{Folder: t.TempDir(), Name: "shop", GitHub: "private"})
+		if err != nil || made.GitHubError != "" {
+			t.Fatalf("made = %+v, %v", made, err)
+		}
+		if got := gitOut(t, remote, "log", "--format=%s", "--name-only", "main"); got != "First commit\n\nREADME.md" {
+			t.Errorf("GitHub has %q", got)
+		}
+		if got := gitOut(t, made.Path, "log", "--format=%s", "main"); got != "Mine\nFirst commit" {
+			t.Errorf("main is %q", got)
+		}
+	})
+	t.Run("before main is made", func(t *testing.T) {
+		isolated(t)
+		args, _ := fakeGH(t)
+		root := t.TempDir()
+		_, err := Maker{Git: meanwhileGit(t, "commit-tree", mine), GH: os.Args[0]}.Make(context.Background(),
+			Request{Folder: root, Name: "shop", GitHub: "private"})
+		if !errors.Is(err, errMainTaken) {
+			t.Fatalf("err = %v", err)
+		}
+		if got := gitOut(t, filepath.Join(root, "shop"), "log", "--format=%s", "main"); got != "Mine" {
+			t.Errorf("main is %q", got)
+		}
+		if _, err := os.Stat(args); err == nil {
+			t.Error("gh was run")
 		}
 	})
 }

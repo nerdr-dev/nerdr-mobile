@@ -47,6 +47,9 @@ type Made struct {
 	// Email is the noreply address the repository was set to commit with,
 	// as GitHub refused the user's own; "" when it did not.
 	Email string `json:"email,omitempty"`
+	// EmailError says why the repository could not be set to commit with
+	// that address, when only its first commit has it.
+	EmailError string `json:"email_error,omitempty"`
 }
 
 // Maker makes repositories with git, and gh for GitHub.
@@ -90,16 +93,12 @@ func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		return Made{}, err
 	}
-	if err := m.first(ctx, git, path, r); err != nil {
-		// Only what was just made here is taken away.
-		_ = os.RemoveAll(path)
-		return Made{}, err
-	}
-	// Read before the network is waited for, when others can find the
-	// repository and work in it.
-	c, err := m.safeGit(path).firstCommit(ctx)
+	c, err := m.first(ctx, git, path, r)
 	if err != nil {
-		_ = os.RemoveAll(path)
+		// Only what was just made here is taken away, not another's work.
+		if !errors.Is(err, errMainTaken) {
+			_ = os.RemoveAll(path)
+		}
 		return Made{}, err
 	}
 	made := Made{Name: r.Name, Path: path}
@@ -111,28 +110,63 @@ func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
 
 const firstMessage = "First commit"
 
+// errMainTaken is a main another made in the folder before Make did.
+var errMainTaken = errors.New("another made main in it first")
+
 // first makes path a repository on main, with a README as its first
-// commit: a tab's branch is made from a commit.
-func (m Maker) first(ctx context.Context, git, path string, r Request) error {
+// commit: a tab's branch is made from a commit. It is that commit.
+//
+// Others can find the folder as soon as it is there, so the commit is made
+// from the README's own text, and main only if there is none: neither the
+// index, HEAD nor a hook has a say in what is later pushed.
+func (m Maker) first(ctx context.Context, git, path string, r Request) (firstCommit, error) {
+	var c firstCommit
 	readme := "# " + r.Name + "\n"
 	if d := strings.TrimSpace(r.Description); d != "" {
 		readme += "\n" + d + "\n"
 	}
 	if err := os.WriteFile(filepath.Join(path, "README.md"), []byte(readme), 0o644); err != nil {
-		return err
+		return c, err
 	}
 	for _, args := range [][]string{
 		{"init", "--quiet"},
 		// As init -b main, which git before 2.28 does not know.
 		{"symbolic-ref", "HEAD", "refs/heads/main"},
 		{"add", "README.md"},
-		{"commit", "--quiet", "-m", firstMessage},
 	} {
 		if _, err := run(ctx, path, git, args...); err != nil {
-			return fmt.Errorf("git %s: %w", args[0], err)
+			return c, fmt.Errorf("git %s: %w", args[0], err)
 		}
 	}
-	return nil
+	g := m.safeGit(path)
+	id := func(stdin string, args ...string) (string, error) {
+		out, err := g.runIn(ctx, stdin, g.env(), path, args...)
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", args[0], err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	blob, err := id(readme, "hash-object", "-w", "--stdin")
+	if err != nil {
+		return c, err
+	}
+	if c.tree, err = id("100644 blob "+blob+"\tREADME.md\n", "mktree"); err != nil {
+		return c, err
+	}
+	if c.sha, err = id("", "commit-tree", "-m", firstMessage, c.tree); err != nil {
+		return c, err
+	}
+	if c.name, err = id("", "log", "-1", "--no-show-signature", "--format=%an", c.sha); err != nil {
+		return c, err
+	}
+	// The old value "" is for a ref that is not there.
+	if _, err = id("", "update-ref", "--no-deref", "-m", "commit (initial): "+firstMessage, "refs/heads/main", c.sha, ""); err != nil {
+		if g.branch(ctx, "main") {
+			return c, fmt.Errorf("%s: %w", path, errMainTaken)
+		}
+		return c, err
+	}
+	return c, nil
 }
 
 // github makes the repository on GitHub with gh, as origin, and pushes
@@ -143,12 +177,17 @@ func (m Maker) github(ctx context.Context, made *Made, r Request, c firstCommit)
 	pub := Publish{Path: made.Path, Name: r.Name, GitHub: r.GitHub, Description: r.Description, only: pushed{"main", c.sha}}
 	p, err := m.Publish(ctx, pub)
 	if errors.Is(err, errPrivateEmail) {
-		if email, sha, nerr := m.noreply(ctx, made.Path, c); nerr != nil {
+		if again, nerr := m.noreply(ctx, made.Path, c); nerr != nil {
 			err = fmt.Errorf("%w; it could not be done here: %w", err, nerr)
 		} else {
-			made.Email = email
+			if again.notSet == nil {
+				made.Email = again.email
+			} else {
+				made.EmailError = fmt.Sprintf("The first commit has your noreply address on GitHub, %s, but the repository could not be set to commit with it: %v. "+
+					"Set git's user.email to it on the machine, or GitHub refuses the next commits.", again.email, again.notSet)
+			}
 			// That commit, to the repository just made, and no other.
-			pub.only.sha = sha
+			pub.only.sha = again.sha
 			pub.CheckTo, pub.To = true, strings.TrimPrefix(p.URL, "https://github.com/")
 			p, err = m.Publish(ctx, pub)
 		}

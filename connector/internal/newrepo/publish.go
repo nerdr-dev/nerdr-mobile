@@ -286,60 +286,53 @@ func privateEmail(stderr string) bool {
 // could write in the repository.
 type firstCommit struct{ sha, tree, name string }
 
-// firstCommit reads the commit first just made.
-func (g safeGit) firstCommit(ctx context.Context) (firstCommit, error) {
-	out, err := g.run(ctx, "log", "-1", "--no-show-signature", "--format=%H%n%T%n%an", "refs/heads/main")
-	if err != nil {
-		return firstCommit{}, fmt.Errorf("git log: %w", err)
-	}
-	l := strings.SplitN(strings.TrimSpace(string(out)), "\n", 3)
-	if len(l) != 3 {
-		return firstCommit{}, fmt.Errorf("git log did not say the first commit: %q", out)
-	}
-	return firstCommit{l[0], l[1], l[2]}, nil
+// madeAgain is the first commit made again with the address email; notSet
+// is why the repository was not set to commit with it, nil when it was.
+type madeAgain struct {
+	email, sha string
+	notSet     error
 }
 
 // noreply makes the first commit c of the repository at path again with
 // the user's noreply address on GitHub, and has the repository commit with
-// it from then on. It is the address, and the new commit.
+// it from then on.
 //
 // Others can have worked in the repository since: so the commit is made
 // from c's own tree, not from the index or HEAD, main is moved to it only
 // from c, and git runs with no hooks.
-func (m Maker) noreply(ctx context.Context, path string, c firstCommit) (email, sha string, err error) {
+func (m Maker) noreply(ctx context.Context, path string, c firstCommit) (madeAgain, error) {
 	gh := m.GH
 	if gh == "" {
 		gh = find("gh")
 	}
 	out, err := ghRun(ctx, gh, "api", "user", "--jq", `"\(.id)+\(.login)@users.noreply.github.com"`)
 	if err != nil {
-		return "", "", fmt.Errorf("gh api user: %w", err)
+		return madeAgain{}, fmt.Errorf("gh api user: %w", err)
 	}
-	email = strings.TrimSpace(string(out))
+	email := strings.TrimSpace(string(out))
 	if !noreplyOK.MatchString(email) {
-		return "", "", fmt.Errorf("gh api user did not say who you are: %q", email)
+		return madeAgain{}, fmt.Errorf("gh api user did not say who you are: %q", email)
 	}
 	g := m.safeGit(path)
 	if err := g.checkMain(); err != nil {
-		return "", "", err
+		return madeAgain{}, err
 	}
 	if err := g.checkConfig(ctx, g.env()); err != nil {
-		return "", "", err
+		return madeAgain{}, err
 	}
 	env := append(g.env(), "GIT_AUTHOR_NAME="+c.name, "GIT_COMMITTER_NAME="+c.name,
 		"GIT_AUTHOR_EMAIL="+email, "GIT_COMMITTER_EMAIL="+email)
 	// commit-tree signs nothing, whatever commit.gpgSign says: no program runs.
 	if out, err = g.runEnv(ctx, env, path, "commit-tree", "-m", firstMessage, c.tree); err != nil {
-		return "", "", fmt.Errorf("git commit-tree: %w", err)
+		return madeAgain{}, fmt.Errorf("git commit-tree: %w", err)
 	}
-	sha = strings.TrimSpace(string(out))
+	sha := strings.TrimSpace(string(out))
 	if _, err := g.runEnv(ctx, env, path, "update-ref", "--no-deref", "-m", "noreply address", "refs/heads/main", sha, c.sha); err != nil {
-		return "", "", fmt.Errorf("main has moved on: %w", err)
+		return madeAgain{}, fmt.Errorf("main has moved on: %w", err)
 	}
-	if _, err := g.run(ctx, "config", "--local", "user.email", email); err != nil {
-		return "", "", fmt.Errorf("git config: %w", err)
-	}
-	return email, sha, nil
+	// The commit is made and can be pushed, whether or not this can be set.
+	_, err = g.run(ctx, "config", "--local", "user.email", email)
+	return madeAgain{email: email, sha: sha, notSet: err}, nil
 }
 
 // waits is how long to wait before each new try of the push to a
@@ -582,6 +575,11 @@ func (g safeGit) run(ctx context.Context, args ...string) ([]byte, error) {
 // runEnv runs git with the directories env pins, hooks and fsmonitor off,
 // and no transport but ssh and https.
 func (g safeGit) runEnv(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
+	return g.runIn(ctx, "", env, dir, args...)
+}
+
+// runIn is runEnv with stdin for git to read.
+func (g safeGit) runIn(ctx context.Context, stdin string, env []string, dir string, args ...string) ([]byte, error) {
 	cfg := []string{
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
@@ -594,6 +592,7 @@ func (g safeGit) runEnv(ctx context.Context, env []string, dir string, args ...s
 		cfg = append(cfg, "-c", "protocol.file.allow=always")
 	}
 	cmd := exec.CommandContext(ctx, g.git, append(cfg, args...)...)
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Dir = dir
 	cmd.Env = append(append(cleanEnv(), env...), "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0", "GIT_EDITOR=true",
 		// No object is fetched from a promisor remote the repository's
