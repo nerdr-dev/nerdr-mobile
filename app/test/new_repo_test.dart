@@ -96,6 +96,30 @@ void main() {
     );
   });
 
+  test('the notice of a tab not made for want of the base branch', () {
+    const why = 'could not fetch main from origin';
+    const git = "git fetch: fatal: couldn't find remote ref refs/heads/main";
+    const shop = (repo: 'shop', base: 'main');
+    expect(unpushedBase('tab start: shop: $why: $git'), shop);
+    expect(unpushedBase('shop: $why: $git'), shop);
+    expect(unpushedBase('tab start: a.b-c_d: $why:\n$git')?.repo, 'a.b-c_d');
+    // nerdr with a git before 2.41 asks with ls-remote, and says it so.
+    expect(
+      unpushedBase('tab start: shop: $why: origin has no branch main'),
+      shop,
+    );
+    expect(
+      unpushedBase(
+        'tab start: shop: could not fetch master from origin: '
+        "fatal: couldn't find remote ref refs/heads/master",
+      ),
+      (repo: 'shop', base: 'master'),
+    );
+    expect(unpushedBase('tab start: shop: $why: no route to host'), isNull);
+    expect(unpushedBase(git), isNull);
+    expect(unpushedBase('tab start is made'), isNull);
+  });
+
   test('a branch can be pushed again until its pull request is merged', () {
     Branch b({
       bool pushed = false,
@@ -189,6 +213,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(got()!.to, '');
       expect(got()!.github, 'public');
+    });
+
+    testWidgets('only the base branch asked for can be pushed', (tester) async {
+      for (final (said, ok) in [
+        ('main', false),
+        ('', false),
+        ('master', true),
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: PublishDialog(
+              key: ValueKey(said),
+              branch: Branch(repo: 'shop', branch: ''),
+              base: 'master',
+              target: Future.value(PublishTarget(repo: 'you/shop', base: said)),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.textContaining('Pushes master of shop'), findsOneWidget);
+        expect(push(tester).onPressed, ok ? isNotNull : isNull, reason: said);
+        expect(
+          find.textContaining('push master from the machine'),
+          ok ? findsNothing : findsOneWidget,
+        );
+      }
     });
 
     testWidgets('not told: nothing can be pushed', (tester) async {

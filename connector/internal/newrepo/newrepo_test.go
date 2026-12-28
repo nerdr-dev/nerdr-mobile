@@ -3,11 +3,13 @@ package newrepo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMain runs the test binary as a stand-in for gh when asked.
@@ -22,6 +24,8 @@ func TestMain(m *testing.M) {
 			os.Stdout.WriteString("✓ Created repository you/" + os.Args[3] + " on GitHub\n  https://github.com/you/" + os.Args[3] + "\n")
 		case "config get":
 			os.Stdout.WriteString("https\n")
+		case "api user":
+			os.Stdout.WriteString(os.Getenv("FAKE_GH_NOREPLY") + "\n")
 		case "pr list":
 			os.Stdout.WriteString(os.Getenv("FAKE_GH_OPEN_PR"))
 		case "pr create":
@@ -424,13 +428,190 @@ func TestPushIsAtomic(t *testing.T) {
 	gitOut(t, other, "switch", "--quiet", "main")
 	gitOut(t, other, "commit", "--quiet", "--allow-empty", "-m", "elsewhere")
 	gitOut(t, other, "push", "--quiet", remote, "main")
-	p, err := Maker{GH: os.Args[0], testRemote: remote}.Publish(context.Background(),
+	p, err := Maker{GH: os.Args[0], testRemote: remote, testWaits: []time.Duration{0}}.Publish(context.Background(),
 		Publish{Path: path, GitHub: "private", Branch: "start"})
 	if err == nil || len(p.Pushed) != 0 {
 		t.Errorf("published = %+v, %v; want refused", p, err)
 	}
 	if _, err := exec.Command("git", "-C", remote, "rev-parse", "--verify", "--quiet", "refs/heads/start").Output(); err == nil {
 		t.Error("start was pushed")
+	}
+}
+
+// flakyGit is a git whose first fails pushes are refused, as GitHub
+// refuses one to a repository it does not have yet; and the file it adds a
+// line to for each push.
+func flakyGit(t *testing.T, fails int) (git, pushes string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	git, pushes = filepath.Join(dir, "git"), filepath.Join(dir, "pushes")
+	script := fmt.Sprintf(`#!/bin/sh
+for a in "$@"; do
+	if [ "$a" = push ]; then
+		echo push >> '%[1]s'
+		if [ "$(wc -l < '%[1]s')" -le %[2]d ]; then
+			echo 'remote: Repository not found.' >&2
+			exit 128
+		fi
+	fi
+done
+exec '%[3]s' "$@"
+`, pushes, fails, real)
+	if err := os.WriteFile(git, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return git, pushes
+}
+
+// TestPushToAJustMadeRepository: the push is tried again while GitHub
+// does not have the repository it just made, but not for ever; and what
+// is left can be pushed later. One that was there already is tried once.
+func TestPushToAJustMadeRepository(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		fails, pushes int
+		origin        bool
+		ok            bool
+	}{
+		{"there at the third try", 2, 3, false, true},
+		{"never there", 99, 4, false, false},
+		{"there before", 99, 1, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			isolated(t)
+			path, _ := work(t)
+			_, remote := fakeGH(t)
+			if c.origin {
+				gitOut(t, path, "remote", "add", "origin", "https://github.com/you/shop.git")
+			}
+			git, pushes := flakyGit(t, c.fails)
+			m := Maker{Git: git, GH: os.Args[0], testRemote: remote, testWaits: []time.Duration{0, 0, 0}}
+			p, err := m.Publish(context.Background(), Publish{Path: path, GitHub: "private"})
+			if (err == nil) != c.ok {
+				t.Errorf("published = %+v, %v", p, err)
+			}
+			if !c.ok && !strings.Contains(err.Error(), "Repository not found") {
+				t.Errorf("the error does not say why: %v", err)
+			}
+			if p.URL != "https://github.com/you/shop" {
+				t.Errorf("url = %q", p.URL)
+			}
+			got, _ := os.ReadFile(pushes)
+			if n := strings.Count(string(got), "push"); n != c.pushes {
+				t.Errorf("%d pushes, want %d", n, c.pushes)
+			}
+			if c.ok {
+				return
+			}
+			// As the app asks for it later: the base branch alone.
+			m.Git = ""
+			p, err = m.Publish(context.Background(), Publish{Path: path, CheckTo: true, To: "you/shop"})
+			if err != nil || p.Made || strings.Join(p.Pushed, " ") != "main" {
+				t.Errorf("published later = %+v, %v", p, err)
+			}
+		})
+	}
+}
+
+// TestPrivateEmail: GitHub refuses the user's own address, so the first
+// commit is made again with their noreply one, in this repository alone;
+// it is not pushed over and over, and a tab's commits are left as they are.
+func TestPrivateEmail(t *testing.T) {
+	const noreply = "12+you@users.noreply.github.com"
+	setup := func(t *testing.T, says string) (m Maker, remote, pushes string) {
+		isolated(t)
+		// The address is the config's, as a user's is.
+		for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+			if err := os.Unsetenv(k); err != nil { // isolated's Setenv puts it back
+				t.Fatal(err)
+			}
+		}
+		global := filepath.Join(t.TempDir(), "gitconfig")
+		if err := os.WriteFile(global, []byte("[user]\n\temail = me@example.com\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", global)
+		_, remote = fakeGH(t)
+		t.Setenv("FAKE_GH_NOREPLY", says)
+		hook := `#!/bin/sh
+while read old new ref; do
+	case "$(git log -1 --format='%ae %ce' "$new")" in *example.com*)
+		echo 'error: GH007: Your push would publish a private email address.' >&2
+		exit 1;;
+	esac
+done
+`
+		if err := os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		git, pushes := flakyGit(t, 0)
+		return Maker{Git: git, GH: os.Args[0], testRemote: remote, testWaits: []time.Duration{0, 0}}, remote, pushes
+	}
+	count := func(pushes string) int {
+		got, _ := os.ReadFile(pushes)
+		return strings.Count(string(got), "push")
+	}
+
+	t.Run("made again", func(t *testing.T) {
+		m, remote, pushes := setup(t, noreply)
+		made, err := m.Make(context.Background(), Request{Folder: t.TempDir(), Name: "shop", GitHub: "private"})
+		if err != nil || made.GitHubError != "" || made.Email != noreply || made.URL != "https://github.com/you/shop" {
+			t.Fatalf("made = %+v, %v", made, err)
+		}
+		if got := gitOut(t, remote, "log", "--format=%ae %ce %s", "main"); got != noreply+" "+noreply+" First commit" {
+			t.Errorf("GitHub's main: %q", got)
+		}
+		if got := gitOut(t, made.Path, "config", "user.email"); got != noreply {
+			t.Errorf("the repository commits as %q", got)
+		}
+		if got := gitOut(t, t.TempDir(), "config", "--global", "user.email"); got != "me@example.com" {
+			t.Errorf("the user's own address is now %q", got)
+		}
+		if n := count(pushes); n != 2 {
+			t.Errorf("%d pushes, want 2", n)
+		}
+	})
+	t.Run("gh does not say who", func(t *testing.T) {
+		m, _, pushes := setup(t, "null+null")
+		made, err := m.Make(context.Background(), Request{Folder: t.TempDir(), Name: "shop", GitHub: "private"})
+		if err != nil || !strings.Contains(made.GitHubError, "GH007") || made.Email != "" || made.URL == "" {
+			t.Errorf("made = %+v, %v", made, err)
+		}
+		if n := count(pushes); n != 1 {
+			t.Errorf("%d pushes, want 1", n)
+		}
+	})
+	t.Run("a tab's commits are left", func(t *testing.T) {
+		m, _, _ := setup(t, noreply)
+		path, _ := work(t)
+		was := gitOut(t, path, "rev-parse", "main", "start")
+		_, err := m.Publish(context.Background(), Publish{Path: path, GitHub: "private", Branch: "start"})
+		if err == nil || !strings.Contains(err.Error(), "GH007") {
+			t.Errorf("published: %v", err)
+		}
+		if now := gitOut(t, path, "rev-parse", "main", "start"); now != was {
+			t.Error("the commits were made again")
+		}
+	})
+}
+
+// TestPushWaitEnds: the wait for another try ends with the request.
+func TestPushWaitEnds(t *testing.T) {
+	isolated(t)
+	path, _ := work(t)
+	_, remote := fakeGH(t)
+	git, _ := flakyGit(t, 99)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := Maker{Git: git, GH: os.Args[0], testRemote: remote, testWaits: []time.Duration{time.Hour}}.Publish(ctx,
+		Publish{Path: path, GitHub: "private"})
+	if err == nil || !strings.Contains(err.Error(), "Repository not found") || time.Since(start) > 30*time.Second {
+		t.Errorf("after %s: %v", time.Since(start), err)
 	}
 }
 
@@ -520,12 +701,12 @@ func TestPublishGoesWhereItWasSaid(t *testing.T) {
 	_, remote := fakeGH(t)
 	m := Maker{GH: os.Args[0], testRemote: remote}
 	ctx := context.Background()
-	if w, err := m.Where(ctx, path); err != nil || w != (Target{}) {
+	if w, err := m.Where(ctx, path); err != nil || w != (Target{Base: "main"}) {
 		t.Errorf("where, with no origin = %+v, %v", w, err)
 	}
 	gitOut(t, path, "remote", "add", "origin", "git@github.com:you/shop.git")
 	w, err := m.Where(ctx, path)
-	if err != nil || w != (Target{Repo: "you/shop", URL: "https://github.com/you/shop"}) {
+	if err != nil || w != (Target{Repo: "you/shop", URL: "https://github.com/you/shop", Base: "main"}) {
 		t.Errorf("where = %+v, %v", w, err)
 	}
 	// Shown as not on GitHub yet, and has an origin by now.
@@ -546,6 +727,30 @@ func TestPublishGoesWhereItWasSaid(t *testing.T) {
 	gitOut(t, path, "remote", "remove", "origin")
 	if _, err := m.Publish(ctx, Publish{Path: path, GitHub: "private", Branch: "start", CheckTo: true, To: w.Repo}); err == nil {
 		t.Error("made a repository on GitHub when one was shown")
+	}
+}
+
+// TestPublishOnlyTheBaseShown: with a stale origin/master, nerdr can miss
+// master where the base here is main: main is not pushed in its place.
+func TestPublishOnlyTheBaseShown(t *testing.T) {
+	isolated(t)
+	path, _ := work(t)
+	args, remote := fakeGH(t)
+	gitOut(t, path, "update-ref", "refs/remotes/origin/master", "main")
+	m := Maker{GH: os.Args[0], testRemote: remote}
+	ctx := context.Background()
+	p, err := m.Publish(ctx, Publish{Path: path, GitHub: "private", Base: "master"})
+	if err == nil || !strings.Contains(err.Error(), "master") || p.Made || len(p.Pushed) != 0 {
+		t.Errorf("published = %+v, %v; want refused", p, err)
+	}
+	if _, err := os.Stat(args); err == nil {
+		t.Error("gh was run")
+	}
+	if out := gitOut(t, remote, "branch", "--list"); out != "" {
+		t.Errorf("something was pushed: %s", out)
+	}
+	if p, err := m.Publish(ctx, Publish{Path: path, GitHub: "private", Base: "main"}); err != nil || strings.Join(p.Pushed, " ") != "main" {
+		t.Errorf("published = %+v, %v", p, err)
 	}
 }
 

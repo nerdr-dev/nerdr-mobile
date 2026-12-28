@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../protocol/models.dart';
 import 'common.dart';
+import 'publish.dart';
 
 /// What the task asks of the agent besides, for a web app to be looked at
 /// from the phone: a dev server the preview finds among the tab's.
@@ -86,12 +87,49 @@ class _NewTabScreenState extends State<NewTabScreen> {
       if (!mounted) return;
       if (branch.text.trim().isEmpty) branch.text = 'start';
       final ghError = made['github_error'] as String?;
+      if (ghError != null && ghError.contains('GH007')) {
+        // The user's private email address: refused as often as pushed.
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Not pushed to GitHub'),
+            content: SingleChildScrollView(
+              child: Text('Made $name on the machine. $ghError'),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      if (ghError != null && ghError.isNotEmpty && made['url'] is String) {
+        // On GitHub, but empty: nerdr makes no tab in it until its base
+        // branch is pushed.
+        await pushBase(
+          context,
+          widget.place,
+          name,
+          'main', // as new_repo makes it
+          why:
+              'Made $name on the machine and on GitHub, but it was not '
+              'pushed: $ghError',
+        );
+        return;
+      }
       showError(
         context,
         ghError != null && ghError.isNotEmpty
             ? 'Made $name on the machine, but not on GitHub: $ghError'
             : made['url'] is String
             ? 'Made $name, and ${made['url']}.'
+                  '${switch (made['email']) {
+                    final String e => ' It commits as $e, as GitHub refused your own address, which is private there.',
+                    _ => '',
+                  }}'
             : 'Made $name.',
       );
     } catch (e) {

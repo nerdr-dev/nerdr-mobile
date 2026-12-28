@@ -13,11 +13,14 @@ enum Link { off, connecting, connected, waiting }
 
 /// What nerdr tells the user in its status bar.
 class Notice {
-  Notice(this.folder, this.text, this.important);
+  Notice(this.folder, this.text, this.important, {this.place = ''});
 
   final String folder;
   final String text;
   final bool important;
+
+  /// The folder's id, which requests to it are sent with.
+  final String place;
 }
 
 /// The connection to the connector of one server, kept open while the
@@ -346,6 +349,7 @@ class Session extends ChangeNotifier {
           folder,
           ev.json['text'] as String? ?? '',
           ev.json['important'] as bool? ?? false,
+          place: place,
         ),
       );
       return;

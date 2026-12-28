@@ -348,6 +348,10 @@ func (s *server) publishRepo(folder string, req map[string]json.RawMessage) (any
 	_ = json.Unmarshal(req["github"], &p.GitHub)
 	_ = json.Unmarshal(req["description"], &p.Description)
 	_ = json.Unmarshal(req["pr"], &p.PR)
+	if b, ok := req["base"]; ok && (json.Unmarshal(b, &p.Base) != nil || p.Base == "") {
+		// Not taken for none said, which is not checked.
+		return nil, errors.New("base is the base branch publish_where said")
+	}
 	if to, ok := req["to"]; ok {
 		// Where the app showed the push would go.
 		if json.Unmarshal(to, &p.To) != nil {

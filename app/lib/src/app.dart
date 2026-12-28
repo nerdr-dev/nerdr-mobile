@@ -8,6 +8,7 @@ import 'push.dart';
 import 'session.dart';
 import 'transport.dart';
 import 'ui/home.dart';
+import 'ui/publish.dart';
 import 'ui/settings.dart';
 
 /// What the screens share.
@@ -73,10 +74,35 @@ class _NerdrAppState extends State<NerdrApp> with WidgetsBindingObserver {
       }
     };
     _notices = hub.notices.listen((n) {
+      // A tab that could not be made for want of the base branch on
+      // GitHub: it is pushed from here. Only the connector's own machine
+      // pushes.
+      final f = hub.folders[n.place];
+      final missing = f != null && f.machine == null
+          ? unpushedBase(n.text)
+          : null;
       messenger.currentState?.showSnackBar(
         SnackBar(
           content: Text(n.text),
-          duration: Duration(seconds: n.important ? 10 : 4),
+          duration: Duration(
+            seconds: missing != null
+                ? 20
+                : n.important
+                ? 10
+                : 4,
+          ),
+          persist: false,
+          action: missing == null
+              ? null
+              : SnackBarAction(
+                  label: 'Push',
+                  onPressed: () {
+                    final context = navigator.currentContext;
+                    if (context != null) {
+                      pushBase(context, n.place, missing.repo, missing.base);
+                    }
+                  },
+                ),
         ),
       );
     });

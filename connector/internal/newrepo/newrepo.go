@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Request is a repository to make.
@@ -40,6 +41,9 @@ type Made struct {
 	// not pushed to, when one was asked for. The repository on the
 	// machine is made all the same.
 	GitHubError string `json:"github_error,omitempty"`
+	// Email is the noreply address the repository was set to commit with,
+	// as GitHub refused the user's own; "" when it did not.
+	Email string `json:"email,omitempty"`
 }
 
 // Maker makes repositories with git, and gh for GitHub.
@@ -49,6 +53,8 @@ type Maker struct {
 	// testRemote is where the tests' pushes go, a folder, in the place of
 	// GitHub; and transports allow it.
 	testRemote string
+	// testWaits are the tests' waits between tries of a push.
+	testWaits []time.Duration
 }
 
 var nameOK = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -88,7 +94,7 @@ func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
 	}
 	made := Made{Name: r.Name, Path: path}
 	if r.GitHub != "" {
-		made.URL, made.GitHubError = m.github(ctx, path, r)
+		m.github(ctx, &made, r)
 	}
 	return made, nil
 }
@@ -118,13 +124,26 @@ func (m Maker) first(ctx context.Context, git, path string, r Request) error {
 }
 
 // github makes the repository on GitHub with gh, as origin, and pushes
-// main to it. It says the repository's URL, or why it is not there.
-func (m Maker) github(ctx context.Context, path string, r Request) (url, why string) {
-	p, err := m.Publish(ctx, Publish{Path: path, Name: r.Name, GitHub: r.GitHub, Description: r.Description})
-	if err != nil {
-		return p.URL, err.Error()
+// main to it. It notes in made the repository's URL, or why it is not
+// there. Refused for the user's private email address, the first commit,
+// made here a moment ago, is made again with their noreply one.
+func (m Maker) github(ctx context.Context, made *Made, r Request) {
+	pub := Publish{Path: made.Path, Name: r.Name, GitHub: r.GitHub, Description: r.Description}
+	p, err := m.Publish(ctx, pub)
+	if errors.Is(err, errPrivateEmail) {
+		if email, nerr := m.noreply(ctx, made.Path); nerr != nil {
+			err = fmt.Errorf("%w; it could not be done here: %w", err, nerr)
+		} else {
+			made.Email = email
+			// To the repository just made, and no other.
+			pub.CheckTo, pub.To = true, strings.TrimPrefix(p.URL, "https://github.com/")
+			p, err = m.Publish(ctx, pub)
+		}
 	}
-	return p.URL, ""
+	made.URL = p.URL
+	if err != nil {
+		made.GitHubError = err.Error()
+	}
 }
 
 func firstLine(s string) string {
