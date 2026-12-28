@@ -23,7 +23,7 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.4.20" apply false
     // Firebase, for the notifications; applied only when
     // app/google-services.json is there.
-    id("com.google.gms.google-services") version "4.4.4" apply false
+    id("com.google.gms.google-services") version "4.6.0" apply false
 }
 
 include(":app")
