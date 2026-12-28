@@ -91,6 +91,15 @@ func (m Maker) Make(ctx context.Context, r Request) (Made, error) {
 		return Made{}, err
 	}
 	made := Made{Name: r.Name, Path: path}
+	if c, err = m.safeGit(path).asHere(ctx, c); err != nil {
+		// Its commit may have an address not meant for it: not pushed.
+		err = fmt.Errorf("whose address its first commit is to have could not be made sure of: %w", err)
+		if r.GitHub == "" {
+			return Made{}, fmt.Errorf("%s is made, but %w", path, err)
+		}
+		made.GitHubError = err.Error()
+		return made, nil
+	}
 	if r.GitHub != "" {
 		m.github(ctx, &made, r, c)
 	}
@@ -125,10 +134,42 @@ func (m Maker) build(ctx context.Context, path string, r Request) (firstCommit, 
 	return c, nil
 }
 
+// asHere is the first commit c with the identity git has for the
+// repository where it is now: the user's config can give one by the
+// folder (includeIf), and c was made in another. It is made again when
+// that is not the one c has, and main moved to it only from c.
+func (g safeGit) asHere(ctx context.Context, c firstCommit) (firstCommit, error) {
+	who := func(sha string) (string, error) {
+		out, err := g.run(ctx, "log", "-1", "--no-show-signature", "--format=%an%n%ae%n%cn%n%ce", sha)
+		return string(out), err
+	}
+	out, err := g.run(ctx, "commit-tree", "-m", firstMessage, c.tree)
+	if err != nil {
+		return c, fmt.Errorf("git commit-tree: %w", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	had, err := who(c.sha)
+	if err != nil {
+		return c, fmt.Errorf("git log: %w", err)
+	}
+	has, err := who(sha)
+	if err != nil {
+		return c, fmt.Errorf("git log: %w", err)
+	}
+	if had == has {
+		return c, nil
+	}
+	if _, err := g.run(ctx, "update-ref", "--no-deref", "-m", "commit (initial): "+firstMessage, "refs/heads/main", sha, c.sha); err != nil {
+		return c, fmt.Errorf("main has moved on: %w", err)
+	}
+	name, _, _ := strings.Cut(has, "\n")
+	return firstCommit{sha: sha, tree: c.tree, name: name}, nil
+}
+
 // first makes path a repository on main, with a README as its first
 // commit: a tab's branch is made from a commit. It is that commit. The
-// index has the very README committed, no filter having changed it, and no
-// hook runs.
+// index has the very README committed, whatever the user's filters would
+// make of it, though one can run as the index is refreshed; no hook runs.
 func (m Maker) first(ctx context.Context, path string, r Request) (firstCommit, error) {
 	var c firstCommit
 	readme := "# " + r.Name + "\n"
@@ -197,7 +238,7 @@ func (m Maker) github(ctx context.Context, made *Made, r Request, c firstCommit)
 				made.Email = again.email
 			} else {
 				made.EmailError = fmt.Sprintf("The first commit has your noreply address on GitHub, %s, but the repository could not be set to commit with it: %v. "+
-					"Set git's user.email to it on the machine, or GitHub refuses the next commits.", again.email, again.notSet)
+					"Have git commit with it there, or GitHub refuses the next commits.", again.email, again.notSet)
 			}
 			// That commit, to the repository just made, and no other.
 			pub.only.sha = again.sha

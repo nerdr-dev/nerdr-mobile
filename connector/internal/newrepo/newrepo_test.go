@@ -662,6 +662,47 @@ git config commit.gpgSign true
 			t.Errorf("%d pushes, and GitHub has %q", n, gitOut(t, remote, "branch", "--list"))
 		}
 	})
+	for _, who := range []string{"author", "committer"} {
+		t.Run("an address of its own for the "+who, func(t *testing.T) {
+			m, remote, _ := setup(t, noreply)
+			gitOut(t, t.TempDir(), "config", "--global", who+".email", "me@example.com")
+			made, err := m.Make(context.Background(), Request{Folder: t.TempDir(), Name: "shop", GitHub: "private"})
+			if err != nil || made.GitHubError != "" || made.Email != "" || !strings.Contains(made.EmailError, who+".email") {
+				t.Errorf("made = %+v, %v", made, err)
+			}
+			if got := gitOut(t, remote, "log", "--format=%ae %ce", "main"); got != noreply+" "+noreply {
+				t.Errorf("GitHub's main is by %q", got)
+			}
+		})
+	}
+	t.Run("an address by the folder", func(t *testing.T) {
+		m, remote, pushes := setup(t, noreply)
+		root := t.TempDir()
+		work := filepath.Join(t.TempDir(), "work")
+		if err := os.WriteFile(work, []byte("[user]\n\tname = Work\n\temail = me@work.test\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The folder's own repositories, and not one a level further down.
+		gitOut(t, root, "config", "--global", "includeIf.gitdir:"+root+"/*/.git.path", work)
+		for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+			if err := os.Unsetenv(k); err != nil { // isolated's Setenv puts it back
+				t.Fatal(err)
+			}
+		}
+		gitOut(t, root, "config", "--global", "user.name", "Me")
+		made, err := m.Make(context.Background(), Request{Folder: root, Name: "shop", GitHub: "private"})
+		if err != nil || made.GitHubError != "" || made.Email != "" {
+			t.Errorf("made = %+v, %v", made, err)
+		}
+		for _, dir := range []string{remote, made.Path} {
+			if got := gitOut(t, dir, "log", "--format=%an %ae %cn %ce", "main"); got != "Work me@work.test Work me@work.test" {
+				t.Errorf("%s has %q", dir, got)
+			}
+		}
+		if n := count(pushes); n != 1 {
+			t.Errorf("%d pushes, want 1", n)
+		}
+	})
 	t.Run("main moved on", func(t *testing.T) {
 		m, remote, pushes := setup(t, noreply)
 		root := t.TempDir()
@@ -776,8 +817,8 @@ func TestFirstCommitIsOurs(t *testing.T) {
 	})
 }
 
-// TestFirstCommitRunsNoHook, nor a filter: not even those of the user's
-// own config.
+// TestFirstCommitRunsNoHook: not even one of the user's own config; and a
+// filter of theirs, which may run, changes nothing that is committed.
 func TestFirstCommitRunsNoHook(t *testing.T) {
 	isolated(t)
 	dir := t.TempDir()
@@ -790,8 +831,12 @@ func TestFirstCommitRunsNoHook(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	attrs := filepath.Join(dir, "attributes")
+	if err := os.WriteFile(attrs, []byte("*.md filter=up\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	global := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(global, []byte("[core]\n\thooksPath = "+hooks+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(global, []byte("[core]\n\thooksPath = "+hooks+"\n\tattributesFile = "+attrs+"\n[filter \"up\"]\n\tclean = tr a-z A-Z\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
@@ -804,6 +849,9 @@ func TestFirstCommitRunsNoHook(t *testing.T) {
 	}
 	if a, b := gitOut(t, made.Path, "rev-parse", ":README.md"), gitOut(t, made.Path, "rev-parse", "HEAD:README.md"); a != b {
 		t.Errorf("staged %s, committed %s", a, b)
+	}
+	if got := gitOut(t, made.Path, "cat-file", "blob", "HEAD:README.md"); got != "# shop" {
+		t.Errorf("committed %q", got)
 	}
 }
 

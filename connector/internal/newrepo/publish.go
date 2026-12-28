@@ -331,8 +331,31 @@ func (m Maker) noreply(ctx context.Context, path string, c firstCommit) (madeAga
 		return madeAgain{}, fmt.Errorf("main has moved on: %w", err)
 	}
 	// The commit is made and can be pushed, whether or not this can be set.
-	_, err = g.run(ctx, "config", "--local", "user.email", email)
-	return madeAgain{email: email, sha: sha, notSet: err}, nil
+	again := madeAgain{email: email, sha: sha}
+	if _, err := g.run(ctx, "config", "--local", "user.email", email); err != nil {
+		again.notSet = err
+	} else {
+		again.notSet = g.commitsAs(ctx, email)
+	}
+	return again, nil
+}
+
+// commitsAs says why a commit in the repository would not have the
+// address email, as author and committer: author.email and committer.email,
+// and the environment, go before user.email.
+func (g safeGit) commitsAs(ctx context.Context, email string) error {
+	for _, who := range []string{"author", "committer"} {
+		out, err := g.run(ctx, "var", "GIT_"+strings.ToUpper(who)+"_IDENT")
+		if err != nil {
+			return fmt.Errorf("git var: %w", err)
+		}
+		// Name <address> seconds zone
+		_, rest, _ := strings.Cut(string(out), "<")
+		if got, _, _ := strings.Cut(rest, ">"); got != email {
+			return fmt.Errorf("git's %s.email, or its environment, says %s, and goes before user.email", who, got)
+		}
+	}
+	return nil
 }
 
 // waits is how long to wait before each new try of the push to a
