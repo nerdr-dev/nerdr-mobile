@@ -23,16 +23,22 @@ class PublishChoice {
 
 /// Where a repository's pushes go, as `publish_where` says it.
 class PublishTarget {
-  const PublishTarget({this.repo = '', this.known = true});
+  const PublishTarget({this.repo = '', this.base = '', this.known = true});
 
   /// The owner/name on GitHub; "" for a repository not there yet.
   final String repo;
 
+  /// The base branch pushed when no other is asked for; "" when there is
+  /// none, or the connector is too old to say it.
+  final String base;
+
   /// False for a connector too old to say.
   final bool known;
 
-  factory PublishTarget.fromJson(Object? j) =>
-      PublishTarget(repo: j is Map ? j['repo'] as String? ?? '' : '');
+  factory PublishTarget.fromJson(Object? j) => PublishTarget(
+    repo: j is Map ? j['repo'] as String? ?? '' : '',
+    base: j is Map ? j['base'] as String? ?? '' : '',
+  );
 }
 
 /// Asks the connector where b's repository would be pushed.
@@ -58,25 +64,37 @@ Future<PublishTarget> publishTarget(
 
 /// Pushes the tab's branch b, and its repository's base branch, to
 /// GitHub; a repository with no origin is first made there, with gh on
-/// the machine.
-Future<void> publishBranch(BuildContext context, String place, Branch b) async {
+/// the machine. With no branch in b, only the
+/// base branch is, which must be base.
+Future<void> publishBranch(
+  BuildContext context,
+  String place,
+  Branch b, {
+  String? base,
+  String? why,
+}) async {
   final hub = AppScope.of(context).hub;
   // Asked once, not at each build of the dialog, which hears how it went.
   final target = publishTarget((op, p) => hub.request(place, op, p), b)
     ..ignore();
   final choice = await showDialog<PublishChoice>(
     context: context,
-    builder: (_) => PublishDialog(branch: b, target: target),
+    builder: (_) =>
+        PublishDialog(branch: b, target: target, base: base, why: why),
   );
   if (choice == null || !context.mounted) return;
-  showError(context, 'Pushing ${b.repo}: ${b.branch}…');
+  showError(
+    context,
+    b.branch.isEmpty ? 'Pushing ${b.repo}…' : 'Pushing ${b.repo}: ${b.branch}…',
+  );
   try {
     final res = await hub.request(place, 'publish_repo', {
       'repo': b.repo,
-      'branch': b.branch,
+      if (b.branch.isNotEmpty) 'branch': b.branch,
       'github': choice.github,
-      'pr': choice.pr,
+      'pr': choice.pr && b.branch.isNotEmpty,
       'to': ?choice.to,
+      'base': ?base,
     });
     if (context.mounted) showError(context, publishedText(res));
   } catch (e) {
@@ -89,6 +107,39 @@ Future<void> publishBranch(BuildContext context, String place, Branch b) async {
           : e,
     );
   }
+}
+
+/// Pushes only repo's base branch, base, to GitHub, which a tab's branch
+/// is made from: one whose push failed has no tab made in it until then.
+/// Nothing is pushed when the connector's base is another. why is shown
+/// first.
+Future<void> pushBase(
+  BuildContext context,
+  String place,
+  String repo,
+  String base, {
+  String? why,
+}) => publishBranch(
+  context,
+  place,
+  Branch(repo: repo, branch: ''),
+  base: base,
+  why: why,
+);
+
+// As git fetch says it, or nerdr itself with a git before 2.41.
+final _unpushed = RegExp(
+  r"^(?:.*: )?([A-Za-z0-9._-]+): could not fetch (\S+) from origin:"
+  r".*(?:couldn't find remote ref|origin has no branch) ",
+  dotAll: true,
+);
+
+/// The repository, and its base branch, nerdr's notice says no tab could
+/// be made in because origin does not have that branch; null for any
+/// other notice.
+({String repo, String base})? unpushedBase(String notice) {
+  final m = _unpushed.firstMatch(notice);
+  return m == null ? null : (repo: m.group(1)!, base: m.group(2)!);
 }
 
 /// Whether there is something to push of b: a branch with no pull
@@ -128,9 +179,22 @@ String publishedText(Object? res) {
 /// Where it goes is what the repository's config says, which an agent can
 /// write: so it is shown before anything is pushed, and Push waits for it.
 class PublishDialog extends StatefulWidget {
-  const PublishDialog({super.key, required this.branch, required this.target});
+  const PublishDialog({
+    super.key,
+    required this.branch,
+    required this.target,
+    this.base,
+    this.why,
+  });
 
+  /// What is pushed; only its repository's base branch with no branch.
   final Branch branch;
+
+  /// The base branch to push, and no other; null for whichever it is.
+  final String? base;
+
+  /// Why it is asked, shown first; null for nothing.
+  final String? why;
 
   /// Where the repository would be pushed, as [publishTarget] asks it.
   final Future<PublishTarget> target;
@@ -166,6 +230,14 @@ class _PublishDialogState extends State<PublishDialog> {
     final t = target;
     // Made on GitHub first: not there yet, or not known to be.
     final make = t != null && t.repo.isEmpty;
+    final base = widget.base;
+    final wrong = t == null || base == null || t.base == base
+        ? null
+        : t.base.isEmpty
+        ? 'The connector on the machine does not say which branch it would '
+              'push: update nerdr-mobile there, or push $base from the machine.'
+        : 'The machine would push ${t.base}, not $base: push $base from the '
+              'machine.';
     return AlertDialog(
       title: const Text('Push to GitHub'),
       content: SingleChildScrollView(
@@ -173,9 +245,16 @@ class _PublishDialogState extends State<PublishDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (widget.why case final why?) ...[
+              Text(why),
+              const SizedBox(height: 16),
+            ],
             Text(
-              'Pushes ${b.branch}, and the base branch of ${b.repo}. Only '
-              'what is committed is pushed.',
+              b.branch.isEmpty
+                  ? 'Pushes ${widget.base ?? 'the base branch'} of '
+                        '${b.repo}, which new tabs start from. Only what is committed is pushed.'
+                  : 'Pushes ${b.branch}, and the base branch of ${b.repo}. '
+                        'Only what is committed is pushed.',
             ),
             const SizedBox(height: 16),
             if (error != null)
@@ -183,6 +262,8 @@ class _PublishDialogState extends State<PublishDialog> {
                 'Where it would be pushed could not be told: $error',
                 style: TextStyle(color: theme.colorScheme.error),
               )
+            else if (wrong != null)
+              Text(wrong, style: TextStyle(color: theme.colorScheme.error))
             else if (t == null)
               const LinearProgressIndicator()
             else if (!make) ...[
@@ -210,12 +291,13 @@ class _PublishDialogState extends State<PublishDialog> {
                 onSelectionChanged: (s) => setState(() => github = s.single),
               ),
             ],
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Open a pull request'),
-              value: pr,
-              onChanged: (on) => setState(() => pr = on),
-            ),
+            if (b.branch.isNotEmpty)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Open a pull request'),
+                value: pr,
+                onChanged: (on) => setState(() => pr = on),
+              ),
           ],
         ),
       ),
@@ -225,7 +307,7 @@ class _PublishDialogState extends State<PublishDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: t == null
+          onPressed: t == null || wrong != null
               ? null
               : () => Navigator.of(context).pop(
                   PublishChoice(

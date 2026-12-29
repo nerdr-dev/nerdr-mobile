@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Publish is a repository on the machine to have on GitHub, with its
@@ -33,6 +34,12 @@ type Publish struct {
 	// The push is refused when origin names another by now.
 	CheckTo bool
 	To      string
+	// Base is the base branch the app showed, "" for none said: nothing
+	// is pushed when it is another.
+	Base string
+	// only, when set, is the one commit pushed, to its branch, whatever
+	// the repository's branches are at by now.
+	only pushed
 }
 
 // Target is where a repository's pushes go.
@@ -41,6 +48,9 @@ type Target struct {
 	// both "" for a repository with no origin, which is first made.
 	Repo string `json:"repo,omitempty"`
 	URL  string `json:"url,omitempty"`
+	// Base is the branch Publish pushes when it is given none; "" when
+	// there is none.
+	Base string `json:"base,omitempty"`
 }
 
 // Where says where Publish would push the repository at path, for the
@@ -55,11 +65,11 @@ func (m Maker) Where(ctx context.Context, path string) (Target, error) {
 	repo, _, err := g.originRepo(ctx)
 	switch {
 	case errors.Is(err, errNoOrigin):
-		return Target{}, nil
+		return Target{Base: g.base(ctx, "")}, nil
 	case err != nil:
 		return Target{}, err
 	}
-	return Target{Repo: repo, URL: "https://github.com/" + repo}, nil
+	return Target{Repo: repo, URL: "https://github.com/" + repo, Base: g.base(ctx, "")}, nil
 }
 
 // moved is the refusal of a push that would not go where it was said to.
@@ -123,15 +133,25 @@ func (m Maker) Publish(ctx context.Context, p Publish) (Published, error) {
 	if p.Branch != "" && !g.branch(ctx, p.Branch) {
 		return out, fmt.Errorf("%s has no branch %q", p.Name, p.Branch)
 	}
-	base := g.base(ctx, p.Branch)
+	base := p.only.branch
+	if base == "" {
+		base = g.base(ctx, p.Branch)
+	}
 	if base == "" {
 		return out, fmt.Errorf("%s has no base branch to push: neither main nor master", p.Name)
+	}
+	if p.Base != "" && p.Base != base {
+		return out, fmt.Errorf("the push was to be of %s, but the base branch of %s on the machine is %s: push it from the machine", p.Base, p.Name, base)
 	}
 	// What is pushed is named once, as commits: the branches can move on
 	// while it is pushed, but not what is pushed.
 	var push []pushed
 	for _, b := range []string{base, p.Branch} {
 		if b == "" || slices.ContainsFunc(push, func(x pushed) bool { return x.branch == b }) {
+			continue
+		}
+		if b == p.only.branch {
+			push = append(push, p.only)
 			continue
 		}
 		sha, err := g.run(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", "refs/heads/"+b+"^{commit}")
@@ -169,7 +189,7 @@ func (m Maker) Publish(ctx context.Context, p Publish) (Published, error) {
 		if repo, err = m.create(ctx, gh, p); err != nil {
 			return out, err
 		}
-		out.Made = true
+		out.Made, out.URL = true, "https://github.com/"+repo
 		proto, _ := ghRun(ctx, gh, "config", "get", "git_protocol", "-h", "github.com")
 		ssh = strings.TrimSpace(string(proto)) == "ssh"
 		if _, err := g.run(ctx, "remote", "add", "origin", githubURL(repo, ssh)); err != nil {
@@ -189,7 +209,25 @@ func (m Maker) Publish(ctx context.Context, p Publish) (Published, error) {
 	if m.testRemote != "" {
 		target = m.testRemote
 	}
-	if err := g.pushFrom(ctx, target, repo, push); err != nil {
+	err = g.pushFrom(ctx, target, repo, push)
+	if out.Made {
+		// GitHub can refuse a push for some seconds to a repository it
+		// just made. Any failure is tried again, but one that stays: how
+		// it says so varies, and to push the same commits twice does no
+		// harm.
+		for _, wait := range m.waits() {
+			if err == nil || errors.Is(err, errPrivateEmail) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return out, err
+			case <-time.After(wait):
+			}
+			err = g.pushFrom(ctx, target, repo, push)
+		}
+	}
+	if err != nil {
 		return out, err
 	}
 	for _, x := range push {
@@ -221,6 +259,112 @@ func (m Maker) Publish(ctx context.Context, p Publish) (Published, error) {
 		out.PR = lastURL(said)
 	}
 	return out, nil
+}
+
+// errPrivateEmail is GitHub's refusal of commits with an email address the
+// user keeps private there. Pushed again, they are refused again.
+var errPrivateEmail = errors.New("GitHub refused the commits, as they have an email address you keep private there (GH007). " +
+	"On the machine, set git's user.email to your noreply address, which github.com/settings/emails shows, and make the commits again with it")
+
+var noreplyOK = regexp.MustCompile(`^[0-9]+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$`)
+
+// privateEmail says whether what git push wrote on stderr is GitHub's
+// refusal for a private email address: its own line of it, or git's of the
+// branch refused, and not the words anywhere, as in a repository's name.
+func privateEmail(stderr string) bool {
+	for _, l := range strings.Split(stderr, "\n") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "remote: error: GH007:") ||
+			strings.HasPrefix(l, "! [remote rejected] ") && strings.HasSuffix(l, "(push declined due to email privacy restrictions)") {
+			return true
+		}
+	}
+	return false
+}
+
+// firstCommit is the commit Make made, as it was before anything else
+// could write in the repository.
+type firstCommit struct{ sha, tree, name string }
+
+// madeAgain is the first commit made again with the address email; notSet
+// is why the repository was not set to commit with it, nil when it was.
+type madeAgain struct {
+	email, sha string
+	notSet     error
+}
+
+// noreply makes the first commit c of the repository at path again with
+// the user's noreply address on GitHub, and has the repository commit with
+// it from then on.
+//
+// Others can have worked in the repository since: so the commit is made
+// from c's own tree, not from the index or HEAD, main is moved to it only
+// from c, and git runs with no hooks.
+func (m Maker) noreply(ctx context.Context, path string, c firstCommit) (madeAgain, error) {
+	gh := m.GH
+	if gh == "" {
+		gh = find("gh")
+	}
+	out, err := ghRun(ctx, gh, "api", "user", "--jq", `"\(.id)+\(.login)@users.noreply.github.com"`)
+	if err != nil {
+		return madeAgain{}, fmt.Errorf("gh api user: %w", err)
+	}
+	email := strings.TrimSpace(string(out))
+	if !noreplyOK.MatchString(email) {
+		return madeAgain{}, fmt.Errorf("gh api user did not say who you are: %q", email)
+	}
+	g := m.safeGit(path)
+	if err := g.checkMain(); err != nil {
+		return madeAgain{}, err
+	}
+	if err := g.checkConfig(ctx, g.env()); err != nil {
+		return madeAgain{}, err
+	}
+	env := append(g.env(), "GIT_AUTHOR_NAME="+c.name, "GIT_COMMITTER_NAME="+c.name,
+		"GIT_AUTHOR_EMAIL="+email, "GIT_COMMITTER_EMAIL="+email)
+	// commit-tree signs nothing, whatever commit.gpgSign says: no program runs.
+	if out, err = g.runEnv(ctx, env, path, "commit-tree", "-m", firstMessage, c.tree); err != nil {
+		return madeAgain{}, fmt.Errorf("git commit-tree: %w", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	if _, err := g.runEnv(ctx, env, path, "update-ref", "--no-deref", "-m", "noreply address", "refs/heads/main", sha, c.sha); err != nil {
+		return madeAgain{}, fmt.Errorf("main has moved on: %w", err)
+	}
+	// The commit is made and can be pushed, whether or not this can be set.
+	again := madeAgain{email: email, sha: sha}
+	if _, err := g.run(ctx, "config", "--local", "user.email", email); err != nil {
+		again.notSet = err
+	} else {
+		again.notSet = g.commitsAs(ctx, email)
+	}
+	return again, nil
+}
+
+// commitsAs says why a commit in the repository would not have the
+// address email, as author and committer: author.email and committer.email,
+// and the environment, go before user.email.
+func (g safeGit) commitsAs(ctx context.Context, email string) error {
+	for _, who := range []string{"author", "committer"} {
+		out, err := g.run(ctx, "var", "GIT_"+strings.ToUpper(who)+"_IDENT")
+		if err != nil {
+			return fmt.Errorf("git var: %w", err)
+		}
+		// Name <address> seconds zone
+		_, rest, _ := strings.Cut(string(out), "<")
+		if got, _, _ := strings.Cut(rest, ">"); got != email {
+			return fmt.Errorf("git's %s.email, or its environment, says %s, and goes before user.email", who, got)
+		}
+	}
+	return nil
+}
+
+// waits is how long to wait before each new try of the push to a
+// repository just made on GitHub.
+func (m Maker) waits() []time.Duration {
+	if m.testWaits != nil {
+		return m.testWaits
+	}
+	return []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 }
 
 // track sets each branch's upstream to origin's branch of its name, and
@@ -318,6 +462,10 @@ func (g safeGit) pushFrom(ctx context.Context, target, repo string, push []pushe
 		args = append(args, x.sha+":refs/heads/"+x.branch)
 	}
 	if _, err := g.runEnv(ctx, env, tmp, args...); err != nil {
+		var said *gitError
+		if errors.As(err, &said) && privateEmail(said.stderr) {
+			err = errPrivateEmail
+		}
 		return fmt.Errorf("git push: %w", err)
 	}
 	return nil
@@ -450,6 +598,11 @@ func (g safeGit) run(ctx context.Context, args ...string) ([]byte, error) {
 // runEnv runs git with the directories env pins, hooks and fsmonitor off,
 // and no transport but ssh and https.
 func (g safeGit) runEnv(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
+	return g.runIn(ctx, "", env, dir, args...)
+}
+
+// runIn is runEnv with stdin for git to read.
+func (g safeGit) runIn(ctx context.Context, stdin string, env []string, dir string, args ...string) ([]byte, error) {
 	cfg := []string{
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
@@ -462,6 +615,7 @@ func (g safeGit) runEnv(ctx context.Context, env []string, dir string, args ...s
 		cfg = append(cfg, "-c", "protocol.file.allow=always")
 	}
 	cmd := exec.CommandContext(ctx, g.git, append(cfg, args...)...)
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Dir = dir
 	cmd.Env = append(append(cleanEnv(), env...), "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0", "GIT_EDITOR=true",
 		// No object is fetched from a promisor remote the repository's
@@ -473,12 +627,18 @@ func (g safeGit) runEnv(ctx context.Context, env []string, dir string, args ...s
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			l, _, _ := strings.Cut(msg, "\n")
-			return out, errors.New(l)
+			return out, &gitError{l, msg}
 		}
 		return out, err
 	}
 	return out, nil
 }
+
+// gitError is a git that failed: the first line it wrote on stderr, and
+// all of it.
+type gitError struct{ line, stderr string }
+
+func (e *gitError) Error() string { return e.line }
 
 // cleanEnv is the connector's environment without git's own directory
 // variables, which the calls set.

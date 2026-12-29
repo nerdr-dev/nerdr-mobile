@@ -139,9 +139,13 @@ func TestNewRepo(t *testing.T) {
 	if a := next("publish_where on gpu", answer(7)); a["error"] == nil {
 		t.Errorf("publish_where on another machine: %v", a)
 	}
-	send(`{"id":8,"op":"publish_repo","folder":"/work","repo":"shop","branch":"start","to":"you/shop"}`)
+	send(`{"id":8,"op":"publish_repo","folder":"/work","repo":"shop","branch":"start","to":"you/shop","base":"main"}`)
 	next("publish_repo to", answer(8))
-	if p := <-published; p != (newrepo.Publish{Path: "/work/shop", Branch: "start", CheckTo: true, To: "you/shop"}) {
+	if p := <-published; p != (newrepo.Publish{Path: "/work/shop", Branch: "start", CheckTo: true, To: "you/shop", Base: "main"}) {
 		t.Errorf("published %+v", p)
+	}
+	send(`{"id":9,"op":"publish_repo","folder":"/work","repo":"shop","base":""}`)
+	if a := next("publish_repo of no base", answer(9)); a["error"] == nil {
+		t.Errorf("publish_repo of no base: %v", a)
 	}
 }

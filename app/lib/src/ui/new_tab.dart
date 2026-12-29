@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../protocol/models.dart';
 import 'common.dart';
+import 'publish.dart';
 
 /// What the task asks of the agent besides, for a web app to be looked at
 /// from the phone: a dev server the preview finds among the tab's.
@@ -86,12 +87,46 @@ class _NewTabScreenState extends State<NewTabScreen> {
       if (!mounted) return;
       if (branch.text.trim().isEmpty) branch.text = 'start';
       final ghError = made['github_error'] as String?;
+      final email = _emailNote(made);
+      if (ghError != null && made['github_error_code'] == 'private_email') {
+        // The user's private email address: refused as often as pushed.
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Not pushed to GitHub'),
+            content: SingleChildScrollView(
+              child: Text('Made $name on the machine. $ghError$email'),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      if (ghError != null && ghError.isNotEmpty && made['url'] is String) {
+        // On GitHub, but empty: nerdr makes no tab in it until its base
+        // branch is pushed.
+        await pushBase(
+          context,
+          widget.place,
+          name,
+          'main', // as new_repo makes it
+          why:
+              'Made $name on the machine and on GitHub, but it was not '
+              'pushed: $ghError$email',
+        );
+        return;
+      }
       showError(
         context,
         ghError != null && ghError.isNotEmpty
-            ? 'Made $name on the machine, but not on GitHub: $ghError'
+            ? 'Made $name on the machine, but not on GitHub: $ghError$email'
             : made['url'] is String
-            ? 'Made $name, and ${made['url']}.'
+            ? 'Made $name, and ${made['url']}.$email'
             : 'Made $name.',
       );
     } catch (e) {
@@ -248,6 +283,16 @@ class _NewTabScreenState extends State<NewTabScreen> {
     );
   }
 }
+
+/// What new_repo did with the address the repository commits with, said
+/// whether or not it was pushed: it stays so.
+String _emailNote(Map<dynamic, dynamic> made) => switch (made) {
+  {'email': final String e} =>
+    '\n\nThe repository commits as $e, as GitHub refused your own address, '
+        'which is private there.',
+  {'email_error': final String e} => '\n\n$e',
+  _ => '',
+};
 
 /// A repository to make, as the dialog asks for it.
 class NewRepo {
